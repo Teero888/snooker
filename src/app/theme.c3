@@ -4,7 +4,7 @@
  - Green is cloth: the player at the table, the winner, the chosen option. Nothing else is green.
  - The white ball marks what is current.
  - One light button per screen, the next normal step.
- - The balls are the only bright colours.
+ - The balls are the only bright colours; the wood of the table is a dark one.
  What is only read has square edges; what can be clicked has slightly round ones and a darker lower edge. No gradients,
  shadows or frames.
 *>
@@ -31,7 +31,9 @@ const Color WARNING_CLOTH = gfx::hex(0xf7c3a6);
 const Color LINE = gfx::hex(0x4a5053);
 const Color LINE_WEAK = gfx::hex(0x34383a);
 const Color TABLE_LINE = gfx::hex(0x8fae97);
-const Color POCKET = gfx::hex(0x0d0f0e);
+const Color POCKET = gfx::hex(0x0a0b0b);
+const Color WOOD = gfx::hex(0x3d2b21);           // the frame of the table
+const Color WOOD_DARK = gfx::hex(0x241a14);
 const Color NUMERAL_OFF = gfx::hex(0x828685);
 
 <* Kinds of buttons. *>
