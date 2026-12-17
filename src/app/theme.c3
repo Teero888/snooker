@@ -5,7 +5,8 @@
  - The white ball marks what is current.
  - One light button per screen, the next normal step.
  - The balls are the only bright colours.
- What is only read has square edges; what can be clicked has slightly round ones. No gradients, shadows or frames.
+ What is only read has square edges; what can be clicked has slightly round ones and a darker lower edge. No gradients,
+ shadows or frames.
 *>
 module snooker::app;
 import snooker::gfx, snooker::rules;
@@ -14,6 +15,8 @@ const Color PAGE = gfx::hex(0x1a1c1d);
 const Color FIELD = gfx::hex(0x26292a);        // the player not at the table; the shelf of balls
 const Color CLOTH = gfx::hex(0x205a38);
 const Color CLOTH_DARK = gfx::hex(0x17442a);
+const Color CLOTH_SHADE = gfx::hex(0x1b4d30);
+const Color CUSHION_EDGE = gfx::hex(0x2c6e48);
 const Color CELL = gfx::hex(0x34383a);         // a ball that can be clicked
 const Color CELL_HOVER = gfx::hex(0x454a4d);
 const Color CELL_PRESSED = gfx::hex(0x2a2d2f);
@@ -70,4 +73,5 @@ const float HALF_X = 1530;       // second button of a pair in the right block
 const float HALF_W = 342;
 const float STRIP_H = 96;
 const float DESK_Y = 616;        // where the board ends
+const Rect STRIP_BUTTON = { 1640, 16, 232, 64 };
 const float RADIUS = 6;

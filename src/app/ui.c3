@@ -3,52 +3,70 @@ module snooker::app;
 import snooker::gfx, snooker::rules, std::math @norecurse;
 
 // Every clickable thing has a number.
-const int ID_NOTHING = 0;
-const int ID_MENU = 1;
-const int ID_UNDO = 2;
-const int ID_REDO = 3;
-const int ID_END_TURN = 4;
-const int ID_FOUL = 5;
-const int ID_EXTRA_RED = 6;
-const int ID_CLAIM = 7;
-const int ID_BREAK_OFF = 8;
-const int ID_FORM_CLOSE = 9;
-const int ID_MENU_CONCEDE = 10;
-const int ID_MENU_RERACK = 11;
-const int ID_MENU_NEW = 12;
-const int ID_MENU_FULLSCREEN = 13;
-const int ID_MENU_QUIT = 14;
-const int ID_REDS_LESS = 15;
-const int ID_REDS_MORE = 16;
-const int ID_FOUL_GO = 17;
-const int ID_LOTS = 18;
-const int ID_NEXT_FRAME = 19;
-const int ID_REMATCH = 20;
-const int ID_NEW_MATCH = 21;
-const int ID_FRAMES_LESS = 22;
-const int ID_FRAMES_MORE = 23;
-const int ID_START = 24;
-const int ID_BACK = 25;
-const int ID_KEY_SHIFT = 26;
-const int ID_KEY_SPACE = 27;
-const int ID_KEY_BACKSPACE = 28;
-const int ID_KEY_CLEAR = 29;
-const int ID_KEY_DONE = 30;
-// The first number of a group:
-const int ID_POT = 40; // + ball (1..7)
-const int ID_VALUE = 50; // + points (4..7)
-const int ID_AFTER = 60; // + AfterFoul
-const int ID_OFFENDER = 70; // + 0, 1
-const int ID_PLAYER = 74; // + 0, 1
-const int ID_NAME = 78; // + 0, 1
-const int ID_BREAKER = 82; // + 0, 1
-const int ID_REDS = 86; // + 0..2
-const int ID_KNOWN = 90; // + index of a name used before
-const int ID_LANGUAGE = 104; // + Language
-const int ID_KEY = 110; // + index of a key on the screen keyboard
-const int ID_COUNT = 200;
+constset Id : inline int
+{
+	NOTHING,
+	// Main menu
+	CONTINUE,
+	NEW_MATCH,
+	PLAYERS,
+	FULLSCREEN,
+	QUIT,
+	LANGUAGE = 6, // + Language
+	// A match
+	MENU = 8,
+	MAIN_MENU,
+	FORM_CLOSE,
+	BREAK_OFF,
+	UNDO,
+	REDO,
+	MISSED,
+	SAFETY,
+	FOUL,
+	EXTRA_RED,
+	CLAIM,
+	CONCEDE,
+	RERACK,
+	LOTS,
+	NEXT_FRAME,
+	REMATCH,
+	REDS_LESS,
+	REDS_MORE,
+	FOUL_GO,
+	POT = 30,      // + ball (1..7)
+	VALUE = 34,    // + points (4..7)
+	AFTER = 42,    // + AfterFoul
+	OFFENDER = 50, // + 0, 1
+	PLAYER = 52,   // + 0, 1
+	// Setup
+	START = 54,
+	FRAMES_LESS,
+	FRAMES_MORE,
+	CHOOSE = 58,   // + 0, 1
+	BREAKER = 60,  // + 0, 1
+	REDS = 62,     // + 0..2
+	// Players
+	GUEST = 66,
+	NEW_PLAYER,
+	RENAME,
+	DELETE,
+	DELETE_GO,
+	PAGE_BACK,
+	PAGE_ON,
+	LISTED = 80,   // + 0..23
+	// Names
+	SHIFT = 104,
+	SPACE,
+	BACKSPACE,
+	CLEAR,
+	DONE,
+	LETTER = 110,  // + index of a key on the screen keyboard
+	COUNT = 170,
+}
 
 const float HOVER_TIME = 0.08f;
+const ulong TIP_MS = 1000; // a mouse that rests on a button for this long is told its key
+const float EDGE = 4;      // the lower edge of a button
 
 struct Ui
 {
@@ -59,7 +77,11 @@ struct Ui
 	int held;           // the button that went down under the mouse
 	float dt;           // seconds since the last frame
 	bool animating;     // something still moves: draw another frame
-	float[ID_COUNT] hover;
+	float[Id.COUNT] hover;
+	Rect tip_of;        // the button under the mouse
+	char tip_key;       // and its key, 0: none
+	bool typed;         // a key was pressed at some time
+	ulong wake;         // ms; when to draw again without any input, 0: not at all
 }
 
 fn void Ui.begin(&self, Input* input, float dt)
@@ -67,12 +89,48 @@ fn void Ui.begin(&self, Input* input, float dt)
 	self.input = *input;
 	self.dt = dt;
 	self.animating = false;
-	if (self.input.pressed) self.held = ID_NOTHING;
+	self.tip_key = 0;
+	self.wake = 0;
+	if (self.input.pressed) self.held = Id.NOTHING;
 }
 
 fn void Ui.end(&self)
 {
-	if (self.input.released) self.held = ID_NOTHING;
+	if (self.input.released) self.held = Id.NOTHING;
+	if (!self.tip_key || !self.input.rests) return;
+	ulong due = self.input.rests + TIP_MS;
+	if (gfx::now_ms() < due)
+	{
+		self.wake = due;
+		return;
+	}
+	if (self.typed || gfx::keyboard_present()) self.draw_tip(key_name(self.tip_key));
+}
+
+<* How long nothing has to be drawn if nothing happens, in ms. *>
+fn uint Ui.sleep(&self)
+{
+	if (!self.wake) return 1000;
+	ulong now = gfx::now_ms();
+	return self.wake > now ? (uint)min(self.wake - now, 1000ul) : 1;
+}
+
+<* The key of the button under the mouse, drawn as one: above the button, or below it at the top of the screen. *>
+fn void Ui.draw_tip(&self, String key)
+{
+	const float H = 48;
+	const float MARGIN = 10;
+	const float SIZE = 32;
+	float w = max(self.fonts.bold.width(key, SIZE) + 32, H);
+	float x = math::clamp(self.tip_of.cx() - w * 0.5f, MARGIN + 8, gfx::PAGE_W - MARGIN - 8 - w);
+	float y = self.tip_of.y - H - 2 * MARGIN;
+	if (y < MARGIN) y = self.tip_of.bottom() + 2 * MARGIN;
+	Rect cap = { x, y, w, H };
+	self.draw.rounded(cap.grow(MARGIN), RADIUS + 4, POCKET);
+	self.draw.rounded(cap, RADIUS, BALL_COLORS[0].crescent);
+	cap.h -= EDGE;
+	self.draw.rounded(cap, RADIUS, BALL_COLORS[0].base);
+	self.bold(key, cap.cx(), cap.cy(), SIZE, BALL_COLORS[0].numeral, CENTRE);
 }
 
 <* Moves a value between 0 and 1 to the target at an even pace; the whole way takes the given seconds. *>
@@ -84,26 +142,48 @@ fn void Ui.ramp(&self, float* value, float target, float seconds)
 	self.animating = true;
 }
 
-<* Handles the mouse for a button; true when it was clicked (pressed and let go on it). *>
-fn bool Ui.clicked(&self, int id, Rect r, bool enabled = true)
+<* Handles the mouse and the key of a button; true when it was clicked (pressed and let go on it) or its key was pressed. *>
+fn bool Ui.clicked(&self, int id, Rect r, bool enabled = true, char key = 0)
 {
 	bool over = enabled && r.contains(self.input.x, self.input.y);
 	if (over && self.input.pressed && !self.guarded) self.held = id;
 	self.ramp(&self.hover[id], over ? 1.0f : 0.0f, HOVER_TIME);
-	if (over && self.held == id && self.input.released)
+	if (over && key) self.tip(r, key);
+	bool hit = over && self.held == id && self.input.released;
+	if (enabled && key && self.input.key == key)
 	{
-		self.animating = true; // what is on the screen changes
-		return true;
+		self.input.key = 0; // what this button leads to may have something on the same key
+		hit = true;
 	}
-	return false;
+	if (hit) self.animating = true; // what is on the screen changes
+	return hit;
 }
 
-<* The colour of a button as the mouse has it now. *>
-fn Color Ui.fill(&self, int id, Color normal, Color hover, Color pressed)
+fn void Ui.tip(&self, Rect r, char key)
 {
-	if (self.held == id && self.hover[id] > 0) return pressed;
-	return normal.mix(hover, self.hover[id]);
+	self.tip_of = r;
+	self.tip_key = key;
 }
+
+<*
+ The ground of something to click, as the mouse has it now: flat, with a darker lower edge that is gone while it is held
+ down. A part of a block is round only where the block is.
+*>
+fn void Ui.ground(&self, int id, Rect block, Rect part, Color normal, Color hover, Color pressed)
+{
+	if (self.held == id && self.hover[id] > 0)
+	{
+		self.draw.rounded_part(block, part, RADIUS, pressed);
+		return;
+	}
+	Color c = normal.mix(hover, self.hover[id]);
+	self.draw.rounded_part(block, part, RADIUS, c.mix(POCKET, 0.34f));
+	block.h -= EDGE;
+	part.h -= EDGE;
+	self.draw.rounded_part(block, part, RADIUS, c);
+}
+
+fn void Ui.button_ground(&self, int id, Rect r, Kind kind) => self.ground(id, r, r.grow(1 / self.draw.scale), kind.normal, kind.hover, kind.pressed);
 
 fn float Ui.bold(&self, String s, float x, float y, float size, Color c, Align align = LEFT, float width = 0)
 {
@@ -120,20 +200,22 @@ fn float Ui.medium(&self, String s, float x, float y, float size, Color c, Align
 <* The y at which a label stands on the same baseline as a number. *>
 fn float label_y(float number_y, float number_size, float label_size) => number_y + (number_size - label_size) * 0.345f;
 
-fn bool Ui.button(&self, int id, Rect r, String label, float size, Kind kind = PLAIN, String sub = "", float sub_size = 28, bool enabled = true)
+<* A button that cannot be used now is only an outline; its second line can say why. *>
+fn bool Ui.button(&self, int id, Rect r, String label, float size, Kind kind = PLAIN, String sub = "", float sub_size = 28, bool enabled = true, char key = 0)
 {
-	bool hit = self.clicked(id, r, enabled);
+	bool hit = self.clicked(id, r, enabled, key);
 	float width = r.w - 32;
 	Color c = kind.text;
 	Color c2 = kind.text_2;
 	if (enabled)
 	{
-		self.draw.rounded(r, RADIUS, self.fill(id, kind.normal, kind.hover, kind.pressed));
+		self.button_ground(id, r, kind);
 	}
 	else
 	{
 		self.draw.outline(r, RADIUS, 2, LINE_WEAK);
-		c = c2 = TEXT_OFF;
+		c = TEXT_OFF;
+		c2 = TEXT_2;
 	}
 	if (sub.len)
 	{
@@ -156,9 +238,9 @@ fn bool Ui.button(&self, int id, Rect r, String label, float size, Kind kind = P
 }
 
 <* One of several options. *>
-fn bool Ui.option(&self, int id, Rect r, String label, float size, bool chosen)
+fn bool Ui.option(&self, int id, Rect r, String label, float size, bool chosen, char key = 0)
 {
-	return self.button(id, r, label, size, chosen ? Kind.CHOSEN : Kind.PLAIN);
+	return self.button(id, r, label, size, chosen ? Kind.CHOSEN : Kind.PLAIN, key: chosen ? (char)0 : key);
 }
 
 fn void Ui.ball(&self, float x, float y, float radius, Ball ball)

@@ -10,7 +10,13 @@ fn State playing(int reds = 15, int best_of = 5)
 }
 
 fn void State.do_pot(&s, Ball ball) => s.apply({ .kind = POT, .ball = ball })!!;
-fn void State.do_end(&s) => s.apply({ .kind = END_TURN })!!;
+<* Concedes with a score at which that is allowed. *>
+fn void State.do_concede(&s, char player)
+{
+	s.score[1 - player] = 200;
+	s.apply({ .kind = CONCEDE, .player = player })!!;
+}
+fn void State.do_end(&s) => s.apply({ .kind = MISSED })!!;
 fn void State.do_foul(&s, int points, AfterFoul after = OPPONENT, int reds = 0)
 {
 	s.apply({ .kind = FOUL, .points = (char)points, .reds = (char)reds, .after = after })!!;
@@ -179,6 +185,55 @@ fn void three_misses() @test
 	assert(s.phase == FRAME_OVER && s.winner == 1 && s.reason == MISSES && s.score[1] == 12);
 }
 
+fn void touching_a_ball_before_the_stroke_is_no_miss() @test
+{
+	State s = playing();
+	s.do_pot(RED);
+	s.do_foul(4, RESTORED, 1);
+	assert(s.striker == 0 && s.on == COLOUR && s.reds == 14 && s.misses == 0 && s.score[1] == 4);
+	s.do_foul(4, REPLACED);
+	s.do_foul(4, REPLACED);
+	s.do_foul(4, RESTORED);
+	assert(s.misses == 2 && s.miss_warning(), "a warning stays in force when the balls are put back, 3.14(e)");
+}
+
+fn void five_misses_with_six_reds() @test
+{
+	State s = playing(6);
+	for (int i = 0; i < 4; i++) s.do_foul(4, REPLACED);
+	assert(!s.can_replace_miss() && s.refuses({ .kind = FOUL, .points = 4, .after = REPLACED }), "3.19(a)");
+	s.do_foul(4, RESTORED);
+	s.do_foul(4, PLAY_AGAIN);
+	assert(s.misses == 0 && s.can_replace_miss(), "3.19(c)");
+	State t = playing(15);
+	for (int i = 0; i < 8; i++) t.do_foul(4, REPLACED);
+	assert(t.misses == 8, "no such limit with fifteen reds");
+}
+
+fn void only_an_intentional_miss_when_penalty_points_are_needed() @test
+{
+	State s = playing(6); // 75 points on the table
+	assert(!s.only_intentional_miss(7));
+	s.score = { 0, 70 };
+	assert(!s.only_intentional_miss(5) && s.only_intentional_miss(6), "because of this foul, 3.14(a)(i)");
+	s.score = { 0, 76 };
+	assert(s.only_intentional_miss(4), "already before it");
+	s.do_foul(4, REPLACED);
+	assert(!s.only_intentional_miss(4), "a second miss is called whatever the scores, 3.14(d)(i)");
+}
+
+fn void conceding() @test
+{
+	State s = playing(6);
+	assert(s.refuses({ .kind = CONCEDE, .player = 0 }), "Section 4, Rule 2(b)");
+	s.score = { 0, 75 };
+	assert(s.refuses({ .kind = CONCEDE, .player = 0 }), "can still draw level");
+	s.score = { 0, 76 };
+	assert(s.refuses({ .kind = CONCEDE, .player = 2 }));
+	s.apply({ .kind = CONCEDE, .player = 0 })!!;
+	assert(s.phase == FRAME_OVER && s.winner == 1 && s.reason == CONCEDED);
+}
+
 fn void free_ball_as_a_red() @test
 {
 	State s = playing();
@@ -246,7 +301,7 @@ fn void respotted_black() @test
 	State s = on_the_black(50, 57);
 	s.do_pot(BLACK);
 	assert(s.phase == DRAWING_LOTS && s.frames[0] == 0 && s.frames[1] == 0);
-	assert(s.refuses({ .kind = END_TURN }));
+	assert(s.refuses({ .kind = MISSED }));
 	s.apply({ .kind = DRAW, .player = 1 })!!;
 	assert(s.phase == PLAYING && s.striker == 1 && s.remaining() == 7 && s.can_pot(BLACK));
 	s.do_end();
@@ -307,16 +362,16 @@ fn void snookers_required() @test
 fn void match_over_several_frames() @test
 {
 	State s = playing(15, 3);
-	s.apply({ .kind = CONCEDE, .player = 1 })!!;
+	s.do_concede(1);
 	assert(s.phase == FRAME_OVER && s.frames[0] == 1 && s.reason == CONCEDED);
 	s.apply({ .kind = NEXT })!!;
 	assert(s.phase == RACKED && s.frame == 2 && s.breaker == 1 && s.striker == 1 && s.reds == 15, "the break-off alternates");
 	s.apply({ .kind = START })!!;
-	s.apply({ .kind = CONCEDE, .player = 0 })!!;
+	s.do_concede(0);
 	s.apply({ .kind = NEXT })!!;
 	assert(s.breaker == 0);
 	s.apply({ .kind = START })!!;
-	s.apply({ .kind = CONCEDE, .player = 1 })!!;
+	s.do_concede(1);
 	assert(s.phase == MATCH_OVER && s.winner == 0 && s.frames[0] == 2 && s.history_count == 3);
 	assert(s.refuses({ .kind = NEXT }));
 }
@@ -326,16 +381,15 @@ fn void open_match_never_ends() @test
 	State s = playing(15, 0);
 	for (int i = 0; i < 120; i++)
 	{
-		s.apply({ .kind = CONCEDE, .player = 1 })!!;
+		s.do_concede(1);
 		assert(s.phase == FRAME_OVER);
 		s.apply({ .kind = NEXT })!!;
 		s.apply({ .kind = START })!!;
 	}
 	assert(s.frames[0] == 120);
-	s.score = { 12, 34 };
-	s.apply({ .kind = CONCEDE, .player = 0 })!!;
+	s.do_concede(0);
 	assert(s.history_count == rules::MAX_HISTORY, "only the latest frames are kept");
-	assert(s.history[^1].score[1] == 34 && s.history[^1].winner == 1 && s.history[^2].winner == 0);
+	assert(s.history[^1].score[1] == 200 && s.history[^1].winner == 1 && s.history[^2].winner == 0);
 }
 
 fn void stalemate() @test
@@ -346,4 +400,17 @@ fn void stalemate() @test
 	s.do_end();
 	s.apply({ .kind = RERACK })!!;
 	assert(s.phase == RACKED && s.score[0] == 0 && s.reds == 15 && s.striker == 0 && s.frame == 1);
+}
+
+<* A penalty for the other player comes after the stroke, so no more reds can belong to it. *>
+fn void no_extra_red_after_a_penalty() @test
+{
+	State s;
+	s.init({ .reds = 15, .best_of = 1 });
+	s.apply({ .kind = START })!!;
+	s.apply({ .kind = POT, .ball = RED })!!;
+	assert(s.can_add_red());
+	s.apply({ .kind = PENALTY, .points = 4 })!!;
+	assert(!s.can_add_red() && !@ok(s.apply({ .kind = EXTRA_RED })));
+	assert(s.score[s.striker] == 5 && s.on == COLOUR, "the turn goes on");
 }

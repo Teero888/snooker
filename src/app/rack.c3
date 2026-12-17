@@ -42,7 +42,12 @@ fn float[2] spot(Ball ball)
 fn void Ui.table(&self)
 {
 	self.draw.band(STRIP_H, gfx::PAGE_H - STRIP_H, CLOTH_DARK);
-	self.draw.rect({ table_x(-TABLE_X), table_y(-TABLE_Y), 2 * TABLE_X * MM, 2 * TABLE_Y * MM }, CLOTH);
+	Rect bed = { table_x(-TABLE_X), table_y(-TABLE_Y), 2 * TABLE_X * MM, 2 * TABLE_Y * MM };
+	self.draw.rect(bed, CLOTH);
+	// The cushions stand a little above the bed: their edge, and the shade of the upper and the left one
+	self.draw.rect({ bed.x, bed.y, bed.w, 7 }, CLOTH_SHADE);
+	self.draw.rect({ bed.x, bed.y, 7, bed.h }, CLOTH_SHADE);
+	self.draw.outline(bed.grow(3), 0, 3, CUSHION_EDGE);
 	for (int y = -1; y <= 1; y += 2)
 	{
 		for (int x = -1; x <= 1; x += 2)
@@ -121,6 +126,6 @@ fn void App.rack_screen(&self)
 
 	ui.bold(say(TO_BREAK_OFF, self.name(s.striker)), TABLE_CX, 264, 80, TEXT, CENTRE, 1040);
 	ui.medium(string::tformat("%s  %d – %d  %s", self.name(0), s.frames[0], s.frames[1], self.name(1)), TABLE_CX, 360, 44, TEXT_2_CLOTH, CENTRE, 1040);
-	if (ui.button(ID_BREAK_OFF, { 680, 800, 560, 136 }, tr(BREAK_OFF), 56, PRIMARY)) self.play({ .kind = START });
-	if (self.match.can_undo() && ui.button(ID_UNDO, { 1530, 904, 294, 112 }, tr(UNDO), 38, ON_CLOTH, self.undo_text(), 26)) self.undo();
+	if (ui.button(Id.BREAK_OFF, { 680, 800, 560, 136 }, tr(BREAK_OFF), 56, PRIMARY, key: gfx::KEY_ENTER)) self.play({ .kind = START });
+	if (self.match.can_undo() && ui.button(Id.UNDO, { 1530, 904, 294, 112 }, tr(UNDO), 38, ON_CLOTH, self.undo_text(), 26, key: 'Z')) self.undo();
 }

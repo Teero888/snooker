@@ -1,17 +1,30 @@
 <* The window with its OpenGL context, and the mouse (and, if there is one, the keyboard). *>
 module snooker::gfx;
-import snooker::gfx::sdl, opengl, std::io;
+import snooker::gfx::sdl, opengl, std::io, std::math;
 
 faultdef WINDOW_FAILED;
 
 const uint CURSOR_HIDE_MS = 6000; // a still mouse disappears after this time
+const float JITTER = 3;           // a mouse that moves less than this stands still
+
+// Keys that are not a letter, a digit, '+' or '-'
+const char KEY_LEFT = 1;
+const char KEY_RIGHT = 2;
+const char KEY_UP = 3;
+const char KEY_DOWN = 4;
+const char KEY_F11 = 5;
+const char KEY_BACKSPACE = 8;
+const char KEY_TAB = 9;
+const char KEY_ENTER = 13;
+const char KEY_ESCAPE = 27;
 
 struct Input
 {
 	float x, y;       // mouse position in layout units
 	bool pressed;     // left button went down / up in this frame
 	bool released;
-	bool escape, enter, backspace; // keys; everything works without them
+	char key;         // the key that went down: a capital letter, a digit, '+', '-' or one of KEY_*; 0: none
+	ulong rests;      // ms; since when the mouse stands still; 0: it was clicked since, or is hidden
 	char[64] text;    // typed characters
 	int text_len;
 }
@@ -28,6 +41,8 @@ struct Window
 	bool closing;
 	bool cursor_hidden;
 	ulong last_motion;   // ms
+	float rest_x, rest_y; // where the mouse stood still last, in window units
+	bool typed;          // a key was pressed: there is a keyboard
 	Input input;
 }
 
@@ -111,28 +126,68 @@ fn void Window.set_mouse(&self, float x, float y)
 	if (scale <= 0) return;
 	self.input.x = (x * self.density - (self.fb_w - PAGE_W * scale) * 0.5f) / scale;
 	self.input.y = (y * self.density - (self.fb_h - PAGE_H * scale) * 0.5f) / scale;
-	self.last_motion = now_ms();
+}
+
+<* The mouse has moved; its cursor comes back. *>
+fn void Window.moved(&self, float x, float y)
+{
+	self.set_mouse(x, y);
+	if (math::abs(x - self.rest_x) + math::abs(y - self.rest_y) <= JITTER) return;
+	self.rest_x = x;
+	self.rest_y = y;
+	self.last_motion = self.input.rests = now_ms();
+	self.show_cursor();
+}
+
+fn void Window.show_cursor(&self)
+{
 	if (self.cursor_hidden) sdl::show_cursor();
 	self.cursor_hidden = false;
 }
 
+<* The key as the buttons know it. Letters go by what is printed on them, digits by where they are. *>
+fn char key_of(uint scancode, uint keycode) @private
+{
+	if (scancode >= sdl::SCANCODE_1 && scancode <= sdl::SCANCODE_9) return (char)('1' + scancode - sdl::SCANCODE_1);
+	if (scancode >= sdl::SCANCODE_KP_1 && scancode <= sdl::SCANCODE_KP_9) return (char)('1' + scancode - sdl::SCANCODE_KP_1);
+	switch (scancode)
+	{
+		case sdl::SCANCODE_RETURN:
+		case sdl::SCANCODE_KP_ENTER: return KEY_ENTER;
+		case sdl::SCANCODE_ESCAPE: return KEY_ESCAPE;
+		case sdl::SCANCODE_BACKSPACE: return KEY_BACKSPACE;
+		case sdl::SCANCODE_TAB: return KEY_TAB;
+		case sdl::SCANCODE_F11: return KEY_F11;
+		case sdl::SCANCODE_LEFT: return KEY_LEFT;
+		case sdl::SCANCODE_RIGHT: return KEY_RIGHT;
+		case sdl::SCANCODE_UP: return KEY_UP;
+		case sdl::SCANCODE_DOWN: return KEY_DOWN;
+		case sdl::SCANCODE_KP_MINUS: return '-';
+		case sdl::SCANCODE_KP_PLUS: return '+';
+	}
+	if (keycode >= 'a' && keycode <= 'z') return (char)(keycode - 'a' + 'A');
+	if (keycode == '-') return '-';
+	if (keycode == '+' || keycode == '=') return '+'; // the same key on an English keyboard
+	return 0;
+}
+
 <*
- Collects the input for one frame; with wait, sleeps until there is any. Returns whether there was something. A button
- going down or up ends the frame's input, so that two quick clicks are never mistaken for one.
+ Collects the input for one frame; sleeps until there is any, but at most the given time (ms). Returns whether something
+ has to be drawn again. A button or a key going down ends the frame's input, so that two quick clicks are never mistaken
+ for one.
 *>
-fn bool Window.poll(&self, bool wait)
+fn bool Window.poll(&self, uint timeout)
 {
 	self.input.pressed = self.input.released = false;
-	self.input.escape = self.input.enter = self.input.backspace = false;
+	self.input.key = 0;
 	self.input.text_len = 0;
-	if (wait && !sdl::wait_event_timeout(null, 1000))
+	if (timeout && !sdl::wait_event_timeout(null, (int)timeout))
 	{
-		if (!self.cursor_hidden && now_ms() - self.last_motion > CURSOR_HIDE_MS)
-		{
-			sdl::hide_cursor();
-			self.cursor_hidden = true;
-		}
-		return false;
+		if (self.cursor_hidden || now_ms() - self.last_motion <= CURSOR_HIDE_MS) return false;
+		sdl::hide_cursor();
+		self.cursor_hidden = true;
+		self.input.rests = 0;
+		return true;
 	}
 	self.measure();
 	bool happened = false;
@@ -147,24 +202,26 @@ fn bool Window.poll(&self, bool wait)
 				self.closing = true;
 			case sdl::EVENT_MOUSE_MOTION:
 				sdl::MouseMotionEvent* m = (sdl::MouseMotionEvent*)&e;
-				self.set_mouse(m.x, m.y);
+				self.moved(m.x, m.y);
 			case sdl::EVENT_MOUSE_BUTTON_DOWN:
 			case sdl::EVENT_MOUSE_BUTTON_UP:
 				sdl::MouseButtonEvent* b = (sdl::MouseButtonEvent*)&e;
 				if (b.button != sdl::BUTTON_LEFT) break;
 				self.set_mouse(b.x, b.y);
+				self.show_cursor();
+				self.last_motion = now_ms();
+				self.input.rests = 0;
 				self.input.pressed = b.down;
 				self.input.released = !b.down;
 				return true;
 			case sdl::EVENT_KEY_DOWN:
 				sdl::KeyboardEvent* k = (sdl::KeyboardEvent*)&e;
-				switch (k.scancode)
-				{
-					case sdl::SCANCODE_ESCAPE: self.input.escape = true;
-					case sdl::SCANCODE_RETURN: self.input.enter = true;
-					case sdl::SCANCODE_BACKSPACE: self.input.backspace = true;
-					case sdl::SCANCODE_F11: self.set_fullscreen(!self.fullscreen);
-				}
+				self.typed = true;
+				if (k.mod & (sdl::KMOD_CTRL | sdl::KMOD_ALT | sdl::KMOD_GUI)) break;
+				char key = key_of(k.scancode, k.key);
+				if (!key || (k.repeat && key != KEY_BACKSPACE)) break;
+				self.input.key = key;
+				self.input.rests = 0;
 				return true;
 			case sdl::EVENT_TEXT_INPUT:
 				sdl::TextInputEvent* t = (sdl::TextInputEvent*)&e;

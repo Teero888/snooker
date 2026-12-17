@@ -1,21 +1,25 @@
 <* The program itself: opens the window, keeps the match and shows the right screen. *>
 module snooker::app;
-import snooker::rules, snooker::match, snooker::gfx;
-import std::io, std::collections::list, std::math @norecurse, std::math::random;
+import snooker::rules, snooker::match, snooker::store, snooker::gfx;
+import std::io, std::math @norecurse, std::math::random;
 
 enum Screen : char
 {
-	SETUP,  // names, reds, frames
+	MAIN,     // the main menu
+	PLAYERS,  // profiles and statistics
+	SETUP,    // who plays, reds, frames
 	GAME,
 }
 
 enum Dialog : char
 {
 	NONE,
-	MENU,
+	MENU,     // the game menu
 	CONCEDE,
 	FOUL,
+	CHOOSE,   // a player for the new match
 	NAME,
+	DELETE,   // a profile
 }
 
 <* What is entered on the foul form before it is confirmed. *>
@@ -32,22 +36,26 @@ struct App
 {
 	Window window;
 	Ui ui;
+	Store store;
 	Match match;
-	List{String} known_names;
 	Screen screen;
 	Dialog dialog;
 
 	// Setup
-	String[2] names;       // owned
+	int[2] players;        // profiles or GUEST
 	Config config;
-	int lots;              // player who won the draw (-1: not drawn)
+	int lots;              // side that won the draw (-1: not drawn)
 
 	FoulEntry foul;
 
-	int editing;           // whose name is being changed
+	int side;              // whose player is chosen; -1: none, the name is only for the list of players
+	int renaming;          // the player who gets another name; GUEST: the name is for a new one
 	char[NAME_BYTES] edit;
 	int edit_len;
 	bool shift;
+
+	int page;              // of a long list of players
+	Sheet sheet;           // the player whose statistics are shown
 
 	float[2] shown_score;  // counts up to the real score
 	float[2] lit;          // how far each player's field is green
@@ -56,6 +64,7 @@ struct App
 
 	int desk;              // what the desk shows (desk_now())
 	ulong desk_since;      // ms
+	char last_key;
 	int last_id;           // the latest button that must not count twice
 	ulong last_time;       // ms
 }
@@ -74,7 +83,7 @@ fn int run(String[] args)
 			case "--help":
 			case "-h":
 				io::printn("Snooker scoreboard\n\n  snooker              full screen\n  snooker --windowed   in a window\n\n"
-					"The match is saved after every entry in ~/.local/share/snooker and goes on at the next start.");
+					"Players and matches are saved after every entry in ~/.config/snooker.");
 				return 0;
 			default:
 				io::eprintfn("Unknown option %s (see --help)", arg);
@@ -99,37 +108,26 @@ fn void? App.init(&self)
 {
 	self.ui.draw.init(self.window.gles)!;
 	self.ui.fonts.init()!;
-	self.known_names.init(mem);
-	match::load_names(&self.known_names);
+	self.store.init();
 	self.match.init();
 	self.lots = -1;
 	self.config = { .reds = 15, .best_of = 5 };
-	self.names = { Text.PLAYER_1.en.copy(mem), Text.PLAYER_2.en.copy(mem) };
+	self.players = { match::GUEST, match::GUEST };
+	self.sheet.player = match::GUEST;
 	@pool()
 	{
-		language = language_by_code(match::load_setting("language") ?? "") ?? system_language();
+		language = language_by_code(store::load_setting("language") ?? "") ?? system_language();
 	};
-	if (catch err = self.match.load())
-	{
-		// No match yet is the normal case at the first start.
-		if (err != io::FILE_NOT_FOUND) io::eprintfn("The saved match could not be read: %s", err);
-	}
-	if (self.match.running)
-	{
-		self.screen = GAME;
-		self.take_over_settings();
-	}
+	if (catch err = self.store.load(&self.match)) io::eprintfn("The saved players and matches could not be read: %s", err);
+	if (self.match.running) self.take_over_settings();
 	self.desk = self.desk_now();
 	self.snap();
 }
 
 fn void App.destroy(&self)
 {
-	foreach (n : self.known_names) free(n);
-	self.known_names.free();
-	free(self.names[0]);
-	free(self.names[1]);
 	self.match.free();
+	self.store.free();
 	self.ui.fonts.destroy();
 	self.ui.draw.destroy();
 }
@@ -141,9 +139,9 @@ fn void App.loop(&self)
 	bool moving = true;
 	while (!self.window.closing)
 	{
-		bool happened = self.window.poll(!moving);
-		if (!happened && !moving) continue;
+		bool happened = self.window.poll(moving ? 0 : self.ui.sleep());
 		ulong now = gfx::now_ms();
+		if (!happened && !moving && (!self.ui.wake || now < self.ui.wake)) continue;
 		// After a sleep the first step is a small one, not the whole time slept.
 		float dt = moving ? min((float)(now - last) / 1000, 0.05f) : 0.016f;
 		last = now;
@@ -169,43 +167,61 @@ fn void App.frame(&self, float dt)
 	if (desk != self.desk) self.desk_since = now;
 	self.desk = desk;
 	self.ui.guarded = now - self.desk_since < DESK_GUARD_MS;
-	self.shortcuts();
+	self.ui.typed = self.window.typed;
+	char key = self.ui.input.key;
+	if (key)
+	{
+		// The same for a key that was pressed twice; another one is meant for what is there now.
+		if (key == self.last_key && self.ui.guarded) self.ui.input.key = 0;
+		self.last_key = key;
+	}
+	if (self.ui.input.key == gfx::KEY_F11)
+	{
+		self.ui.input.key = 0;
+		self.window.set_fullscreen(!self.window.fullscreen);
+		self.ui.animating = true;
+	}
 	self.animate();
-	if (self.dialog == NAME)
+	switch (self.dialog)
 	{
-		self.name_page();
-	}
-	else if (self.screen == SETUP)
-	{
-		self.setup_strip();
-		self.setup_board();
-		if (self.dialog == MENU) { self.menu_desk(); } else { self.setup_desk(); }
-	}
-	else if (self.match.now.phase == RACKED && self.dialog == NONE)
-	{
-		self.rack_screen();
-	}
-	else
-	{
-		self.strip();
-		self.board();
-		switch (self.dialog)
-		{
-			case MENU: self.menu_desk();
-			case CONCEDE: self.concede_desk();
-			case FOUL: self.foul_desk();
-			default:
-				switch (self.match.now.phase)
-				{
-					case DRAWING_LOTS: self.lots_desk();
-					case FRAME_OVER:
-					case MATCH_OVER: self.result_desk();
-					default: self.play_desk();
-				}
-		}
+		case CHOOSE: self.choose_page();
+		case NAME: self.name_page();
+		default:
+			switch (self.screen)
+			{
+				case MAIN: self.main_menu();
+				case PLAYERS: self.players_page();
+				case SETUP: self.setup_page();
+				case GAME: self.game_page();
+			}
 	}
 	self.ui.end();
 	self.ui.draw.flush();
+}
+
+fn void App.game_page(&self)
+{
+	if (self.match.now.phase == RACKED && self.dialog == NONE)
+	{
+		self.rack_screen();
+		return;
+	}
+	self.strip();
+	self.board();
+	switch (self.dialog)
+	{
+		case MENU: self.menu_desk();
+		case CONCEDE: self.concede_desk();
+		case FOUL: self.foul_desk();
+		default:
+			switch (self.match.now.phase)
+			{
+				case DRAWING_LOTS: self.lots_desk();
+				case FRAME_OVER:
+				case MATCH_OVER: self.result_desk();
+				default: self.play_desk();
+			}
+	}
 }
 
 <* A number for what the desk shows, to notice when it becomes something else. *>
@@ -225,22 +241,13 @@ fn void App.set_language(&self, Language l)
 {
 	language = l;
 	self.ui.animating = true;
-	if (catch err = match::save_setting("language", l.code)) io::eprintfn("The language could not be saved: %s", err);
+	if (catch err = store::save_setting("language", l.code)) io::eprintfn("The language could not be saved: %s", err);
 }
 
-<* Keys for those who have a keyboard at hand; nothing depends on them. *>
-fn void App.shortcuts(&self)
+fn void App.show(&self, Screen screen)
 {
-	if (!self.window.input.escape) return;
-	if (self.dialog != NONE)
-	{
-		self.close_dialog();
-	}
-	else if (self.window.fullscreen)
-	{
-		self.window.set_fullscreen(false);
-	}
-	self.ui.animating = true;
+	self.screen = screen;
+	self.open_dialog(NONE);
 }
 
 fn void App.open_dialog(&self, Dialog d)
@@ -249,34 +256,45 @@ fn void App.open_dialog(&self, Dialog d)
 	self.ui.animating = true;
 }
 
-fn void App.close_dialog(&self)
+fn void App.close_dialog(&self) => self.open_dialog(NONE);
+
+<* The strip of a page outside a match, with the way back to the main menu. *>
+fn void App.page_strip(&self, String title)
 {
-	if (self.dialog == NAME) self.window.want_text(false);
-	self.open_dialog(NONE);
+	self.ui.draw.band(0, STRIP_H, PAGE);
+	self.ui.bold(title, LEFT_X, 48, 44, TEXT);
+	self.save_warning();
+	if (self.ui.button(Id.MAIN_MENU, STRIP_BUTTON, tr(MAIN_MENU), 32, enabled: self.dialog == NONE, key: gfx::KEY_ESCAPE)) self.show(MAIN);
+}
+
+fn void App.save_warning(&self)
+{
+	if (self.save_failed) self.ui.medium(tr(CANNOT_SAVE), 620, 48, 34, WARNING, width: 720);
 }
 
 // ---------------------------------------------------------------------------------------------
 // The match
 
-fn String App.name(&self, int player) => shown_name(self.match.names[player]);
+<* The player on a side of the board. *>
+fn String App.name(&self, int side) => self.name_of(self.match.players[side], side);
 
-<* Who has not been given a name is "Player 1" or "Player 2" in whatever language is set. *>
-fn String shown_name(String name)
+<* Who has no profile is "Player 1" or "Player 2" in whatever language is set. *>
+fn String App.name_of(&self, int player, int side)
 {
-	if (name == Text.PLAYER_1.en || name == Text.PLAYER_1.de) return tr(PLAYER_1);
-	if (name == Text.PLAYER_2.en || name == Text.PLAYER_2.de) return tr(PLAYER_2);
-	return name;
+	if (player != match::GUEST) return self.store.profiles[player].name;
+	return tr(side == 0 ? Text.PLAYER_1 : Text.PLAYER_2);
 }
-
-fn bool is_default_name(String name) => shown_name(name) == tr(PLAYER_1) || shown_name(name) == tr(PLAYER_2);
 
 <* Plays an action and saves. *>
 fn void App.play(&self, Action a)
 {
-	State* s = &self.match.now;
-	if (catch self.match.play(a)) return;
+	if (catch self.match.play(a, match::now()))
+	{
+		io::eprintfn("Not possible by the rules: %s", a.kind.description); // a mistake in the program: no button should do this
+		return;
+	}
 	if (a.kind == POT || a.kind == EXTRA_RED) self.pot_pop = 0;
-	if (s.phase == RACKED) self.snap();
+	if (self.match.now.phase == RACKED) self.snap();
 	self.lots = -1;
 	self.save();
 }
@@ -299,13 +317,21 @@ fn void App.redo(&self)
 
 fn void App.save(&self)
 {
+	fault err = @catch(self.store.save_match(&self.match));
+	self.saved(err);
+}
+
+fn void App.save_players(&self)
+{
+	fault err = @catch(self.store.save_players());
+	self.saved(err);
+}
+
+fn void App.saved(&self, fault err)
+{
 	self.ui.animating = true;
-	self.save_failed = false;
-	if (catch err = self.match.save())
-	{
-		io::eprintfn("The match could not be saved: %s", err);
-		self.save_failed = true;
-	}
+	self.save_failed = (bool)err;
+	if (err) io::eprintfn("Saving failed: %s", err);
 }
 
 <* What undo would take back, in a word or two. In temp memory. *>
@@ -313,7 +339,7 @@ fn String App.undo_text(&self)
 {
 	State* s = &self.match.now;
 	if (!self.match.can_undo()) return "";
-	Action a = self.match.log[^1];
+	Action a = self.match.log[^1].action;
 	switch (a.kind)
 	{
 		case START: return tr(THE_BREAK_OFF);
@@ -321,7 +347,8 @@ fn String App.undo_text(&self)
 			int points = s.pot_count > 0 ? s.pots[s.pot_count - 1].points : a.ball.value();
 			return say(BALL_AND_POINTS, ball_name(a.ball), points);
 		case EXTRA_RED: return say(BALL_AND_POINTS, ball_name(RED), 1);
-		case END_TURN: return tr(WAS_END_OF_TURN);
+		case MISSED: return tr(POT_MISSED);
+		case SAFETY: return tr(SAFETY);
 		case FOUL: return say(WAS_FOUL, (int)a.points);
 		case PENALTY: return say(WAS_PENALTY, (int)a.points);
 		case CONCEDE: return tr(WAS_CONCESSION);
@@ -332,40 +359,31 @@ fn String App.undo_text(&self)
 	}
 }
 
-<* The setup screen starts with what the current match was set to. *>
+<* The setup screen starts with what the latest match was set to. *>
 fn void App.take_over_settings(&self)
 {
 	self.config = self.match.config;
-	for (int i = 0; i < 2; i++) self.set_name(i, self.match.names[i]);
+	self.players = self.match.players;
+	foreach (&p : self.players) if (*p != match::GUEST && self.store.profiles[*p].deleted) *p = match::GUEST;
 }
 
-fn void App.set_name(&self, int player, String name)
-{
-	String copy = name.copy(mem);
-	free(self.names[player]);
-	self.names[player] = copy;
-}
-
+<* The match before stays in the statistics, finished or not. *>
 fn void App.start_match(&self)
 {
-	self.match.start(self.config, self.names[0], self.names[1]);
-	for (int i = 1; i >= 0; i--)
-	{
-		if (!is_default_name(self.names[i])) match::remember_name(&self.known_names, self.names[i]);
-	}
-	if (catch err = match::save_names(&self.known_names)) io::eprintfn("The names could not be saved: %s", err);
-	self.screen = GAME;
+	self.store.archive(&self.match);
+	self.match.start(self.config, self.players, match::now());
+	self.lots = -1;
+	self.show(GAME);
 	self.snap();
 	self.save();
 }
 
-<* Back to the setup screen; the present match stays until the new one is started. *>
+<* To the setup screen; the present match stays until the new one is started. *>
 fn void App.new_match(&self)
 {
-	self.take_over_settings();
+	if (self.match.running) self.take_over_settings();
 	self.lots = -1;
-	self.screen = SETUP;
-	self.ui.animating = true;
+	self.show(SETUP);
 }
 
 fn int draw_lots() => random::rand(2);

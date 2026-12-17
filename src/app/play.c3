@@ -13,15 +13,29 @@ fn void App.play_desk(&self)
 	self.ball_shelf();
 
 	Ui* ui = &self.ui;
-	if (ui.button(ID_END_TURN, { RIGHT_X, 768, RIGHT_W, 136 }, tr(END_OF_TURN), 52, PRIMARY) && self.not_twice(ID_END_TURN)) self.play({ .kind = END_TURN });
-	if (ui.button(ID_FOUL, { RIGHT_X, 920, HALF_W, 120 }, tr(FOUL), 44, STOP)) self.open_foul();
+	// Both end the turn; which of them it was is for the statistics.
+	if (ui.button(Id.MISSED, { RIGHT_X, 768, HALF_W, 136 }, tr(POT_MISSED), 44, PRIMARY, tr(END_OF_TURN), 28, key: gfx::KEY_ENTER) && self.not_twice(Id.MISSED))
+	{
+		self.play({ .kind = MISSED });
+		return;
+	}
+	if (ui.button(Id.SAFETY, { HALF_X, 768, HALF_W, 136 }, tr(SAFETY), 44, PLAIN, tr(END_OF_TURN), 28, key: 'S') && self.not_twice(Id.MISSED))
+	{
+		self.play({ .kind = SAFETY });
+		return;
+	}
+	if (ui.button(Id.FOUL, { RIGHT_X, 920, HALF_W, 120 }, tr(FOUL), 44, STOP, key: 'F'))
+	{
+		self.open_foul();
+		return;
+	}
 	self.undo_button();
 }
 
 <* Always in the same place, and says what it takes back. *>
 fn void App.undo_button(&self)
 {
-	if (self.ui.button(ID_UNDO, { HALF_X, 920, HALF_W, 120 }, tr(UNDO), 40, PLAIN, self.undo_text(), 26, self.match.can_undo())) self.undo();
+	if (self.ui.button(Id.UNDO, { HALF_X, 920, HALF_W, 120 }, tr(UNDO), 40, PLAIN, self.undo_text(), 26, self.match.can_undo(), 'Z')) self.undo();
 }
 
 <* The current break ball by ball, and what is left on the table. *>
@@ -37,12 +51,13 @@ fn void App.break_band(&self)
 
 	if (s.can_claim())
 	{
-		if (ui.button(ID_CLAIM, { RIGHT_X, 628, RIGHT_W, 96 }, tr(CLAIM_FRAME), 38, ON_CLOTH)) self.play({ .kind = CLAIM });
+		if (ui.button(Id.CLAIM, { RIGHT_X, 628, RIGHT_W, 96 }, tr(CLAIM_FRAME), 38, ON_CLOTH, key: 'C')) self.play({ .kind = CLAIM });
 	}
 	else
 	{
 		ui.medium(tr(REMAINING), RIGHT_X, label_y(Y, 88, 36), 36, TEXT_2_CLOTH);
 		ui.bold(string::tformat("%d", s.remaining()), RIGHT_END, Y, 88, TEXT, RIGHT);
+		self.balls_left(1430, Y);
 	}
 
 	// One row of balls, two rows of smaller ones for long breaks
@@ -64,6 +79,17 @@ fn void App.break_band(&self)
 		// A free ball counted for less than its own value.
 		if (s.pots[i].points != (char)s.pots[i].ball.value()) ui.draw.ring(x, y, r + 3, 2, TEXT);
 	}
+}
+
+<* The balls that make up the points that remain: the reds, and the colours below them. *>
+fn void App.balls_left(&self, float x, float y)
+{
+	const float R = 9;
+	const float STEP = 20;
+	State* s = &self.match.now;
+	for (int i = 0; i < s.reds; i++) self.ui.draw.circle(x + (float)i * STEP, y - 13, R, BALL_COLORS[1].base);
+	int first = s.on == SEQUENCE ? s.next.value() : 2;
+	for (int v = first; v <= 7; v++) self.ui.draw.circle(x + (float)(v - first) * STEP, y + 13, R, BALL_COLORS[v].base);
 }
 
 <* What is on, and what has to be known about it. *>
@@ -114,11 +140,11 @@ fn void App.ball_shelf(&self)
 		bool on = s.can_pot(ball);
 		bool more = ball == RED && s.can_add_red();
 		bool gone = ball == RED ? s.reds == 0 : s.on == SEQUENCE && v < s.next.value();
-		int id = ID_POT + v;
-		if (ui.clicked(id, r, on) && self.not_twice(id)) potted = v;
+		int id = Id.POT + v;
+		if (ui.clicked(id, r, on, (char)('0' + v)) && self.not_twice(id)) potted = v;
 		if (on)
 		{
-			ui.draw.rounded_part(block, r, RADIUS, ui.fill(id, CELL, CELL_HOVER, CELL_PRESSED));
+			ui.ground(id, block, r, CELL, CELL_HOVER, CELL_PRESSED);
 			ui.numbered_ball(r.cx(), y, 62, ball, s.pot_value(ball), 64, true, CELL);
 		}
 		else if (gone)
@@ -132,7 +158,7 @@ fn void App.ball_shelf(&self)
 		if (more)
 		{
 			// Only this part works after a red: for another one that fell in the same stroke.
-			if (ui.button(ID_EXTRA_RED, { r.x + 8, r.y + 140, r.w - 16, 76 }, tr(PLUS_ONE_RED), 34)) self.play({ .kind = EXTRA_RED });
+			if (ui.button(Id.EXTRA_RED, { r.x + 8, r.y + 140, r.w - 16, 76 }, tr(PLUS_ONE_RED), 34, key: '+')) self.play({ .kind = EXTRA_RED });
 			continue;
 		}
 		String label = ball == RED ? say(s.reds == 1 ? Text.ONE_RED : Text.N_REDS, s.reds) : ball_name(ball);

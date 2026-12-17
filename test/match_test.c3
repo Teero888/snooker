@@ -1,10 +1,10 @@
 module snooker::match_test;
-import snooker::rules, snooker::match, std::collections::list, std::os::env, std::io;
+import snooker::rules, snooker::match, snooker::store, snooker::stats, std::collections::list;
 
 fn void started(Match* m)
 {
 	m.init();
-	m.start({ .reds = 15, .best_of = 3, .first = 1 }, "Ann", "Jörg B.");
+	m.start({ .reds = 15, .best_of = 3, .first = 1 }, { match::GUEST, match::GUEST });
 	m.play({ .kind = START })!!;
 }
 
@@ -18,7 +18,7 @@ fn void undo_and_redo() @test
 	pot(&m, RED);
 	pot(&m, BLACK);
 	assert(m.now.score[1] == 8);
-	Action a = m.undo()!!;
+	Action a = m.undo()!!.action;
 	assert(a.kind == POT && a.ball == BLACK);
 	assert(m.now.score[1] == 1 && m.now.on == COLOUR && m.can_redo());
 	m.redo()!!;
@@ -40,98 +40,31 @@ fn void refused_actions_are_not_logged() @test
 	assert(m.log.len() == 1);
 }
 
-<* Every kind of action survives writing and reading. *>
-fn void text_round_trip() @test => @pool()
-{
-	Match m;
-	started(&m);
-	defer m.free();
-	pot(&m, RED);
-	m.play({ .kind = EXTRA_RED })!!;
-	pot(&m, PINK);
-	m.play({ .kind = PENALTY, .points = 5 })!!;
-	m.play({ .kind = FOUL, .points = 6, .reds = 2, .after = FREE_BALL })!!;
-	pot(&m, GREEN);
-	m.play({ .kind = END_TURN })!!;
-	m.play({ .kind = FOUL, .points = 4, .after = REPLACED })!!;
-	m.play({ .kind = FOUL, .points = 4, .after = PLAY_AGAIN })!!;
-	m.play({ .kind = RERACK })!!;
-	m.play({ .kind = START })!!;
-	m.play({ .kind = CONCEDE, .player = 0 })!!;
-	m.play({ .kind = NEXT })!!;
-	String text = m.to_text();
-	Match r;
-	r.init();
-	defer r.free();
-	r.parse(text)!!;
-	assert(r.to_text() == text, "%s", r.to_text());
-	assert(r.log.len() == m.log.len());
-	assert(r.names[0] == "Ann" && r.names[1] == "Jörg B.");
-	assert(r.now.frame == 2 && r.now.frames[1] == 1 && r.now.breaker == 0 && r.now.best_break[1] == 8);
-}
-
-fn void damaged_files() @test => @pool()
-{
-	Match m;
-	m.init();
-	defer m.free();
-	assert(!@ok(m.parse("")));
-	assert(!@ok(m.parse("something else\nlog\n")));
-	assert(!@ok(m.parse("snooker-match 1\nreds 99\nlog\n")));
-	assert(!@ok(m.parse("snooker-match 1\nreds 15\n")), "cut off before the log");
-	assert(!m.running);
-	// What comes before the damage is kept.
-	m.parse("snooker-match 1\nname1 Ann\nname2 Ben\nreds 15\nbest_of 3\nfirst 0\nlog\nstart\npot 1\npot 7\npo")!!;
-	assert(m.running && m.log.len() == 3 && m.now.score[0] == 8);
-	m.parse("snooker-match 1\nreds 15\nbest_of 3\nfirst 0\nlog\nstart\npot 7\npot 1\n")!!;
-	assert(m.log.len() == 1 && m.now.phase == PLAYING, "an impossible entry ends the log");
-	m.parse("snooker-match 1\nreds 15\nbest_of 3\nfirst 0\nlog\nstart\npot 200\nfoul 4 0\n")!!;
-	assert(m.log.len() == 1);
-}
-
-fn void names_latest_first() @test
-{
-	List{String} names;
-	names.init(mem);
-	defer
-	{
-		foreach (n : names) free(n);
-		names.free();
-	}
-	match::remember_name(&names, "Ann");
-	match::remember_name(&names, "Ben");
-	match::remember_name(&names, "Ann");
-	assert(names.len() == 2 && names[0] == "Ann" && names[1] == "Ben");
-	match::remember_name(&names, names[1]);
-	assert(names.len() == 2 && names[0] == "Ben");
-}
-
-<* Plays thousands of random entries, possible and impossible ones, and checks what must always hold. *>
 fn void random_play() @test => @pool()
 {
 	uint seed = 12345;
 	Match m;
 	m.init();
 	defer m.free();
-	for (int round = 0; round < 60; round++)
+	for (int round = 0; round < 1000; round++)
 	{
 		int[3] sets = { 15, 10, 6 };
-		m.start({ .reds = sets[round % 3], .best_of = round % 2 ? 0 : 5, .first = round % 2 }, "A", "B");
+		m.start({ .reds = sets[round % 3], .best_of = round % 2 ? 0 : 5, .first = round % 2 }, { 0, 1 }, 1_700_000_000);
 		for (int i = 0; i < 400; i++)
 		{
 			seed = seed * 1103515245 + 12345;
 			uint r = seed >> 8;
 			Action a = {
 				// Pots come up more often than the rest, so that frames get somewhere.
-				.kind = r % 3 ? ActionKind.POT : ActionKind::from_ordinal((char)((r >> 2) % 11)),
+				.kind = r % 3 ? ActionKind.POT : ActionKind::from_ordinal((char)((r >> 2) % 12)),
 				.ball = rules::ball_of((int)((r >> 6) % 8)),
 				.points = (char)((r >> 9) % 9),
 				.reds = (char)((r >> 13) % 3),
-				.after = AfterFoul::from_ordinal((char)((r >> 15) % 5)),
+				.after = AfterFoul::from_ordinal((char)((r >> 15) % 7)),
 				.player = (char)((r >> 18) % 3),
 			};
 			State before = m.now;
-			if (catch m.play(a))
+			if (catch m.play(a, 1_700_000_000 + (long)i * 20))
 			{
 				assert(m.now.score == before.score && m.now.phase == before.phase && m.now.reds == before.reds);
 				continue;
@@ -159,30 +92,33 @@ fn void random_play() @test => @pool()
 				assert(m.now.score == after.score && m.now.on == after.on && m.now.striker == after.striker);
 			}
 		}
+		// Written and read again it is the same match. That a next frame was set up is only kept once it has begun.
+		while (m.now.phase == RACKED && m.can_undo() && m.log[^1].action.kind == NEXT) m.undo()!!;
+		Store store;
+		store.init();
+		defer store.free();
+		store.add_player("Ann", 0)!!;
+		store.add_player("Ben", 0)!!;
+		String text = store.match_text(&m);
 		Match copy;
 		copy.init();
-		copy.parse(m.to_text())!!;
+		defer copy.free();
+		store.read_match(&copy, text)!!;
 		assert(copy.log.len() == m.log.len() && copy.now.score == m.now.score && copy.now.frames == m.now.frames && copy.now.phase == m.now.phase);
-		copy.free();
+		for (sz i = 0; i < m.log.len(); i++)
+		{
+			Action x = m.log[i].action;
+			Action y = copy.log[i].action;
+			assert(x.kind == y.kind && (x.kind != POT || x.ball == y.ball));
+			assert(x.kind != FOUL || (x.points == y.points && x.reds == y.reds && x.after == y.after));
+			if (x.kind != NEXT && x.kind != EXTRA_RED) assert(m.log[i].time == copy.log[i].time);
+		}
+		assert(store.match_text(&copy) == text, "reading and writing changes nothing");
+		// The statistics agree with the score.
+		Stats ann = stats::of_player(&store, &copy, 0);
+		Stats ben = stats::of_player(&store, &copy, 1);
+		assert(ann.frames == ben.frames && ann.frames_won + ben.frames_won == ann.frames);
+		assert(ann.frames_won == m.now.frames[0] && ann.frames == m.now.frames[0] + m.now.frames[1]);
+		assert(ann.points_given == ben.points_received && ben.points_given == ann.points_received);
 	}
-}
-
-extern fn CInt getpid() @local;
-
-fn void settings_are_kept() @test => @pool()
-{
-	String old = env::tget_var("XDG_DATA_HOME") ?? "";
-	String dir = string::tformat("%s/snooker-test-%d", (String)path::temp_directory(tmem)!!, (int)getpid());
-	env::set_var("XDG_DATA_HOME", dir);
-	defer
-	{
-		(void)path::rmtree(path::tnew(dir)!!);
-		if (old.len) { env::set_var("XDG_DATA_HOME", old); } else { env::clear_var("XDG_DATA_HOME"); }
-	}
-	assert(!@ok(match::load_setting("language")));
-	match::save_setting("language", "de")!!;
-	match::save_setting("other", "with a space")!!;
-	match::save_setting("language", "en")!!;
-	assert(match::load_setting("language")!! == "en");
-	assert(match::load_setting("other")!! == "with a space");
 }

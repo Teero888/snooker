@@ -3,7 +3,8 @@
 
  Follows the WPBSA rulebook 2024-25; comments such as "3.12(e)" name Section 3, Rule 12(e). This module knows nothing
  about graphics, files or the mouse. A match is a Config plus a list of Actions: State.apply() folds one action into
- the state, so replaying the list always gives the same score (undo and the saved match both rely on that).
+ the state, so replaying the list always gives the same score (undo, the saved matches and the statistics all rely on
+ that).
 *>
 module snooker::rules;
 
@@ -28,6 +29,8 @@ fn Ball ball_of(int value) @inline => Ball::from_ordinal((char)value);
 const int COLOURS_TOTAL = 27;     // yellow to black
 const int MAX_PENALTY = 7;
 const int MIN_PENALTY = 4;
+const int SIX_REDS = 6;           // with six reds the rulebook has a few rules of its own (3.19)
+const int SIX_REDS_MISSES = 5;    // in a row, at the most
 const int MAX_BREAK_BALLS = 64;   // a break is 38 pots at the very most
 const int MAX_HISTORY = 99;
 
@@ -60,28 +63,31 @@ enum EndReason : char
 }
 
 <* What the next player chooses after a foul. *>
-enum AfterFoul : char (String key)
+enum AfterFoul : char (String key) // the key is the word in the files of store.c3
 {
-	OPPONENT   { "opponent" },  // plays from where the balls lie
-	FREE_BALL  { "freeball" },  // the same, snookered: a free ball (3.12)
-	PLAY_AGAIN { "again" },     // the offender plays again from where the balls lie (3.10(h))
-	REPLACED   { "replaced" },  // the balls go back and the offender plays the stroke again (3.10(i), 3.14(b))
-	AWARD      { "award" },     // third miss after a warning: the frame is lost (3.14(d)(ii))
+	OPPONENT   { "opponent plays" },      // from where the balls lie
+	FREE_BALL  { "free ball" },           // the same, snookered (3.12)
+	PLAY_AGAIN { "plays again" },         // the offender, from where the balls lie (3.10(h))
+	REPLACED   { "miss and replaced" },   // a miss: the balls go back and the offender plays the stroke again (3.14(b))
+	RESTORED   { "replaced" },            // the same, but no miss: a ball was touched before the stroke (3.10(i), 3.14(e))
+	AWARD      { "miss and frame lost" }, // third miss after a warning (3.14(d)(ii))
+	ANYWHERE   { "miss and cue ball anywhere" }, // fifth miss with six reds: the opponent places the white (3.19(b)(iii))
 }
 
-enum ActionKind : char (String key)
+enum ActionKind : char
 {
-	START     { "start" },     // the break-off
-	POT       { "pot" },       // ball
-	EXTRA_RED { "extrared" },  // one more red in the stroke that was just scored (3.3(g))
-	END_TURN  { "end" },       // a miss or a safety
-	FOUL      { "foul" },      // points, reds, after
-	PENALTY   { "penalty" },   // points; an infringement by the player who is not at the table (3.3(k))
-	CONCEDE   { "concede" },   // player
-	CLAIM     { "claim" },
-	RERACK    { "rerack" },    // stalemate (3.17)
-	DRAW      { "draw" },      // player who starts on the re-spotted black
-	NEXT      { "next" },      // set up the next frame
+	START,       // the break-off
+	POT,         // ball
+	EXTRA_RED,   // one more red in the stroke that was just scored (3.3(g))
+	MISSED,      // tried to pot a ball, without success
+	SAFETY,      // did not try to
+	FOUL,        // points, reds, after
+	PENALTY,     // points; an infringement by the player who is not at the table (3.3(k))
+	CONCEDE,     // player
+	CLAIM,
+	RERACK,      // stalemate (3.17)
+	DRAW,        // player who starts on the re-spotted black
+	NEXT,        // the balls are set up for the next frame
 }
 
 struct Action
@@ -254,6 +260,24 @@ fn bool State.can_claim(&self)
 <* A further failure to hit the ball on may now cost the frame (3.14(d)(ii)). *>
 fn bool State.miss_warning(&self) => self.misses >= 2;
 
+<* A frame may only be conceded once a player needs penalty points (Section 4, Rule 2(b)). *>
+fn bool State.can_concede(&self) => self.points_short(0) > 0 || self.points_short(1) > 0;
+
+<* With six reds, the balls are not put back after a fifth miss in a row (3.19). *>
+fn bool State.can_replace_miss(&self) => self.config.reds != SIX_REDS || self.misses + 1 < SIX_REDS_MISSES;
+
+<* Whether a player needs penalty points before this foul or because of it. *>
+fn bool State.penalty_points_needed(&self, int foul_points)
+{
+	if (self.can_concede()) return true;
+	State after = *self;
+	after.score[after.opponent()] += foul_points;
+	return after.can_concede();
+}
+
+<* Once a player needs penalty points, only an intentional miss is a miss (3.14(a)(i)); not so in a sequence of them (3.14(d)(i)). *>
+fn bool State.only_intentional_miss(&self, int foul_points) => self.misses == 0 && self.penalty_points_needed(foul_points);
+
 <* Applies one action, or returns ILLEGAL_ACTION and leaves the state as it was. *>
 fn void? State.apply(&self, Action a)
 {
@@ -269,7 +293,8 @@ fn void? State.apply(&self, Action a)
 			if (!self.can_add_red()) return ILLEGAL_ACTION~;
 			self.reds--;
 			self.add_to_break(RED, 1);
-		case END_TURN:
+		case MISSED:
+		case SAFETY:
 			if (self.phase != PLAYING) return ILLEGAL_ACTION~;
 			self.new_turn(self.opponent());
 			self.check_unreachable();
@@ -279,10 +304,11 @@ fn void? State.apply(&self, Action a)
 			if (self.phase != PLAYING) return ILLEGAL_ACTION~;
 			if (a.points < self.min_penalty() || a.points > MAX_PENALTY) return ILLEGAL_ACTION~;
 			self.score[self.striker] += a.points;
+			self.same_stroke = false;
 			// The turn goes on, but on a re-spotted black any infringement ends the frame (3.4(b)(iv)).
 			if (self.respotted) self.finish_on_black();
 		case CONCEDE:
-			if ((self.phase != PLAYING && self.phase != DRAWING_LOTS) || a.player > 1) return ILLEGAL_ACTION~;
+			if (!self.can_concede() || a.player > 1) return ILLEGAL_ACTION~;
 			self.end_frame(1 - a.player, CONCEDED);
 		case CLAIM:
 			if (!self.can_claim()) return ILLEGAL_ACTION~;
@@ -361,6 +387,8 @@ fn void? State.foul(&self, Action a)
 	if (self.phase != PLAYING) return ILLEGAL_ACTION~;
 	if (a.points < self.min_penalty() || a.points > MAX_PENALTY || a.reds > self.reds) return ILLEGAL_ACTION~;
 	if (a.after == AWARD && !self.miss_warning()) return ILLEGAL_ACTION~;
+	if (a.after == REPLACED && !self.can_replace_miss()) return ILLEGAL_ACTION~;
+	if (a.after == ANYWHERE && (self.can_replace_miss() || self.penalty_points_needed(a.points))) return ILLEGAL_ACTION~;
 	int offender = self.striker;
 	int other = self.opponent();
 	self.score[other] += a.points;
@@ -369,11 +397,11 @@ fn void? State.foul(&self, Action a)
 		self.finish_on_black();
 		return;
 	}
-	if (a.after == REPLACED)
+	if (a.after == REPLACED || a.after == RESTORED)
 	{
 		// Everything is as before the stroke, also a colour as the ball on and any reds that went down; only a free
-		// ball is void now (3.12(f)).
-		int misses = self.misses + 1;
+		// ball is void now (3.12(f)). A warning stays in force either way (3.14(e)).
+		int misses = a.after == REPLACED ? self.misses + 1 : self.misses;
 		self.clear_turn();
 		self.misses = misses;
 		return;

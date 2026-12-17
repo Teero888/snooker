@@ -34,6 +34,9 @@ fn void fonts_have_every_character() @test
 		assert(fonts.can_show(t.en), "a character of '%s' is missing", t.en);
 		assert(fonts.can_show(t.de), "a character of '%s' is missing", t.de);
 	}
+	char[*] keys = { gfx::KEY_LEFT, gfx::KEY_RIGHT, gfx::KEY_UP, gfx::KEY_DOWN, gfx::KEY_F11, gfx::KEY_BACKSPACE, gfx::KEY_TAB,
+		gfx::KEY_ENTER, gfx::KEY_ESCAPE, '-', '+', '1', 'Z' };
+	foreach (key : keys) assert(fonts.can_show(app::key_name(key)), "key %d", (int)key);
 	for (int l = 0; l < 2; l++)
 	{
 		for (int row = 0; row < 5; row++)

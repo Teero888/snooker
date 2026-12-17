@@ -31,10 +31,27 @@ const uint EVENT_MOUSE_BUTTON_UP = 0x402;
 const char BUTTON_LEFT = 1;
 
 // SDL_Scancode
+const uint SCANCODE_1 = 30;
+const uint SCANCODE_9 = 38;
+const uint SCANCODE_0 = 39;
 const uint SCANCODE_RETURN = 40;
 const uint SCANCODE_ESCAPE = 41;
 const uint SCANCODE_BACKSPACE = 42;
+const uint SCANCODE_TAB = 43;
 const uint SCANCODE_F11 = 68;
+const uint SCANCODE_RIGHT = 79;
+const uint SCANCODE_LEFT = 80;
+const uint SCANCODE_DOWN = 81;
+const uint SCANCODE_UP = 82;
+const uint SCANCODE_KP_MINUS = 86;
+const uint SCANCODE_KP_PLUS = 87;
+const uint SCANCODE_KP_ENTER = 88;
+const uint SCANCODE_KP_1 = 89;
+const uint SCANCODE_KP_9 = 97;
+
+const ushort KMOD_CTRL = 0x00C0;
+const ushort KMOD_ALT = 0x0300;
+const ushort KMOD_GUI = 0x0C00;
 
 <* SDL_Event: a 128-byte union, read through the typed views below. *>
 struct Event
