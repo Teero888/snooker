@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Snooker
+Comment=Snooker scoreboard
+Comment[de]=Snooker-Anzeigetafel
+Exec=snooker
+Icon=snooker-scoreboard
+Categories=Game;SportsGame;
+Terminal=false

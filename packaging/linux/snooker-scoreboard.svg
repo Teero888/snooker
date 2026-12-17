@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+	<defs>
+		<clipPath id="ball"><circle r="43"/></clipPath>
+		<g id="red"><circle r="43" fill="#941821"/><circle cx="-4.5" cy="-5" r="43" fill="#c8202c" clip-path="url(#ball)"/></g>
+	</defs>
+	<rect width="256" height="256" rx="40" fill="#205a38"/>
+	<use href="#red" x="128" y="84"/>
+	<use href="#red" x="84" y="160"/>
+	<use href="#red" x="172" y="160"/>
+</svg>

@@ -1,0 +1,77 @@
+# Builds snooker for Linux on every push and pull request, runs the unit tests and keeps the tarball and the AppImage as
+# the run's artifact. release.yml uses the same build.
+name: build
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  C3_VERSION: 0.8.6
+  C3_SHA256: 64aa41273bf49a28b052cf7ea0597bb8a303035162a0ecb287921336f4e827d5
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04 # old (glibc 2.35), so the program also runs on older distributions
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends gcc g++ libc6-dev cmake ninja-build pkg-config curl ca-certificates \
+            file desktop-file-utils libgl-dev libegl-dev libgles-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libwayland-dev libxkbcommon-dev libdecor-0-dev libdbus-1-dev \
+            xvfb xauth libgl1-mesa-dri
+
+      - uses: actions/checkout@v7
+
+      - name: C3 compiler
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/c3.tar.gz" "https://github.com/c3lang/c3c/releases/download/v$C3_VERSION/c3-linux.tar.gz"
+          echo "$C3_SHA256  $RUNNER_TEMP/c3.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/c3"
+          tar -xzf "$RUNNER_TEMP/c3.tar.gz" -C "$RUNNER_TEMP/c3" --strip-components=1
+          echo "$RUNNER_TEMP/c3" >> "$GITHUB_PATH"
+
+      - name: Cache SDL3
+        uses: actions/cache@v6
+        with:
+          path: build/sdl
+          key: sdl-ubuntu22-${{ hashFiles('scripts/linux/build-sdl.sh') }}
+
+      - name: SDL3
+        run: scripts/linux/build-sdl.sh build/sdl
+
+      - name: Build
+        run: c3c build -L build/sdl/lib
+
+      - name: Unit tests
+        run: c3c test -L build/sdl/lib
+
+      - name: Package
+        run: |
+          if [[ $GITHUB_EVENT_NAME == release ]]; then version=${GITHUB_REF_NAME#v}; else version=dev-${GITHUB_SHA::7}; fi
+          scripts/linux/package.sh "$version"
+
+      - name: Start the AppImage
+        run: |
+          # 124: it was still running when the time was up
+          status=0
+          APPIMAGE_EXTRACT_AND_RUN=1 timeout 5 xvfb-run -a build/dist/*.AppImage --windowed || status=$?
+          [[ $status == 124 ]]
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snooker-linux
+          path: build/dist/*
+          if-no-files-found: error
