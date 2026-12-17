@@ -60,6 +60,7 @@ constset Id : inline int
 	BACKSPACE,
 	CLEAR,
 	DONE,
+	NAME_LINE,
 	LETTER = 110,  // + index of a key on the screen keyboard
 	COUNT = 170,
 }

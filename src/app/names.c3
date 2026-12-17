@@ -1,6 +1,6 @@
 <* The keyboard on the screen, for the name of a player. *>
 module snooker::app;
-import snooker::gfx, snooker::match, snooker::store;
+import snooker::gfx, snooker::match, snooker::store, std::math @norecurse;
 
 // The keyboard of each language: its rows of keys, as capitals and as small letters.
 const String[5][2] KEYS_UPPER = {
@@ -20,40 +20,107 @@ fn void App.edit_name(&self, int side, int rename = match::GUEST)
 {
 	self.side = side;
 	self.renaming = rename;
-	self.edit_len = 0;
-	self.shift = true;
-	if (rename != match::GUEST) self.type_text(self.store.profiles[rename].name);
+	self.edit = {};
+	if (rename != match::GUEST) self.edit.insert(self.store.profiles[rename].name);
+	self.shift = self.edit.starts_word();
 	self.window.want_text(true);
 	self.open_dialog(NAME);
 }
 
-fn String App.edit_text(&self) => (String)self.edit[:self.edit_len];
-
-<* Adds characters as far as there is room. Capitals are only suggested at the start of a word. *>
+<* Writes at the caret. Capitals are only suggested at the start of a word. *>
 fn void App.type_text(&self, String s)
 {
-	for (sz i = 0; i < s.len;)
+	self.edit.insert(s);
+	self.shift = self.edit.starts_word();
+}
+
+fn void App.press_edit_key(&self, char key, bool word = false, bool select = false)
+{
+	if (self.edit.press(key, word, select)) self.shift = self.edit.starts_word();
+}
+
+const Rect NAME_LINE = { 0, STRIP_H, gfx::PAGE_W, 160 };
+const float NAME_SIZE = 96;
+
+<* Where a character of the name begins on the screen, or its last one ends. *>
+fn float App.edit_x(&self, int at)
+{
+	Font* font = &self.ui.fonts.bold;
+	String text = self.edit.text();
+	// Up to the next character and back, because the two may be set closer together.
+	int next = self.edit.after(at);
+	return LEFT_X + font.width(text[:next], NAME_SIZE) - font.width(text[at : next - at], NAME_SIZE);
+}
+
+<* The place between two characters that is nearest to the mouse. *>
+fn int App.edit_place(&self, float x)
+{
+	int best = 0;
+	for (int at = 0; at < self.edit.len;)
 	{
-		sz start = i;
-		uint c = gfx::next_char(s, &i);
-		if (c < ' ' || c == 0xFFFD || c == 0x7f) continue;
-		if (self.edit_text().utf8_codepoints() >= store::MAX_NAME) return;
-		if (self.edit_len + (i - start) > NAME_BYTES) return;
-		if (c == ' ' && self.edit_len == 0) continue;
-		self.edit[self.edit_len : i - start] = s[start : i - start];
-		self.edit_len += (int)(i - start);
-		self.shift = c == ' ' || c == '-';
+		at = self.edit.after(at);
+		if (math::abs(self.edit_x(at) - x) < math::abs(self.edit_x(best) - x)) best = at;
+	}
+	return best;
+}
+
+<* What was typed, and the mouse and the keys in the line with the name. *>
+fn void App.edit_input(&self)
+{
+	Ui* ui = &self.ui;
+	Input* in = &ui.input;
+	TextEdit* edit = &self.edit;
+	if (in.text_len) self.type_text((String)in.text[:in.text_len]);
+	// Backspace is on a button.
+	if (in.key != gfx::KEY_BACKSPACE) self.press_edit_key(in.key, select: in.shift);
+	switch (in.ctrl_key)
+	{
+		case 'A':
+			edit.select_all();
+			self.shift = true;
+		case 'C':
+		case 'X':
+			if (!edit.selected().len) break;
+			gfx::set_clipboard(edit.selected());
+			if (in.ctrl_key == 'X') self.press_edit_key(gfx::KEY_DELETE);
+		case 'V': self.type_text(gfx::clipboard());
+		default: self.press_edit_key(in.ctrl_key, true, in.shift);
+	}
+	if (in.pressed && !ui.guarded && NAME_LINE.contains(in.x, in.y))
+	{
+		int at = self.edit_place(in.x);
+		switch (in.clicks)
+		{
+			case 0:
+			case 1:
+				edit.move(at, in.shift);
+				ui.held = Id.NAME_LINE;
+			case 2: edit.select_word(at);
+			default: edit.select_all();
+		}
+		self.shift = edit.starts_word();
+	}
+	else if (ui.held == Id.NAME_LINE)
+	{
+		edit.move(self.edit_place(in.x), true);
+		self.shift = edit.starts_word();
 	}
 }
 
-fn void App.erase_character(&self)
+<* The name as it is now, with what is selected and the caret. *>
+fn void App.edit_line(&self)
 {
-	while (self.edit_len > 0)
-	{
-		self.edit_len--;
-		if ((self.edit[self.edit_len] & 0xC0) != 0x80) break; // the first byte of a character
-	}
-	if (self.edit_len == 0) self.shift = true;
+	Ui* ui = &self.ui;
+	TextEdit* edit = &self.edit;
+	const float MIDDLE = NAME_LINE.y + NAME_LINE.h * 0.5f;
+	ui.draw.band(NAME_LINE.y, NAME_LINE.h, FIELD);
+	float from = self.edit_x(edit.first());
+	ui.draw.rect({ from, MIDDLE - 48, self.edit_x(edit.last()) - from, 96 }, LINE);
+	ui.bold(edit.text(), LEFT_X, MIDDLE, NAME_SIZE, TEXT);
+	float caret = self.edit_x(edit.caret);
+	ui.draw.rect({ caret - 5, MIDDLE - 54, 10, 108 }, FIELD); // keeps it apart from the letters
+	ui.draw.rect({ caret - 2, MIDDLE - 54, 4, 108 }, TEXT);
+	if (edit.len == 0) ui.bold(tr(NAME), LEFT_X + 24, MIDDLE, NAME_SIZE, TEXT_OFF);
 }
 
 fn void App.finish_name(&self, String name)
@@ -80,8 +147,7 @@ fn void App.name_page(&self)
 	const float STEP_X = 184;
 	const float STEP_Y = 112;
 	Ui* ui = &self.ui;
-	Input* in = &ui.input;
-	if (in.text_len) self.type_text((String)in.text[:in.text_len]);
+	self.edit_input();
 
 	ui.bold(tr(self.renaming == match::GUEST ? Text.NEW_PLAYER : Text.RENAME), LEFT_X, 48, 44, TEXT);
 	if (ui.button(Id.FORM_CLOSE, STRIP_BUTTON, tr(CANCEL), 32, key: gfx::KEY_ESCAPE))
@@ -90,13 +156,9 @@ fn void App.name_page(&self)
 		self.open_dialog(self.side >= 0 ? Dialog.CHOOSE : Dialog.NONE);
 		return;
 	}
-	ui.draw.band(STRIP_H, 160, FIELD);
-	float w = ui.bold(self.edit_text(), LEFT_X, 176, 96, TEXT);
-	// A space at the end has no shape of its own, but the caret has to move.
-	ui.draw.rect({ LEFT_X + w + (w > 0 ? 8.0f : 0.0f), 128, 4, 96 }, TEXT);
-	if (self.edit_len == 0) ui.bold(tr(NAME), LEFT_X + 24, 176, 96, TEXT_OFF);
+	self.edit_line();
 
-	String name = self.edit_text().trim();
+	String name = self.edit.text().trim();
 	bool good = self.store.name_is_free(name, except: self.renaming);
 	if (name.len && !good) ui.medium(tr(NAME_TAKEN), LEFT_X, 320, 34, WARNING);
 
@@ -117,10 +179,10 @@ fn void App.name_page(&self)
 	const float Y = 944;
 	if (ui.option(Id.SHIFT, { LEFT_X, Y, 260, KEY_H }, tr(SHIFT), 36, self.shift)) self.shift = !self.shift;
 	if (ui.button(Id.SPACE, { 324, Y, 704, KEY_H }, tr(SPACE), 36)) self.type_text(" ");
-	if (ui.button(Id.BACKSPACE, { 1044, Y, 260, KEY_H }, tr(DELETE), 36, key: gfx::KEY_BACKSPACE)) self.erase_character();
+	if (ui.button(Id.BACKSPACE, { 1044, Y, 260, KEY_H }, tr(DELETE), 36, key: gfx::KEY_BACKSPACE)) self.press_edit_key(gfx::KEY_BACKSPACE);
 	if (ui.button(Id.CLEAR, { 1320, Y, 212, KEY_H }, tr(CLEAR), 36))
 	{
-		self.edit_len = 0;
+		self.edit = {};
 		self.shift = true;
 	}
 	if (ui.button(Id.DONE, { 1548, Y, 324, KEY_H }, tr(DONE), 44, PRIMARY, enabled: good, key: gfx::KEY_ENTER)) self.finish_name(name);

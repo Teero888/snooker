@@ -13,17 +13,23 @@ const char KEY_RIGHT = 2;
 const char KEY_UP = 3;
 const char KEY_DOWN = 4;
 const char KEY_F11 = 5;
+const char KEY_HOME = 6;
+const char KEY_END = 7;
 const char KEY_BACKSPACE = 8;
 const char KEY_TAB = 9;
 const char KEY_ENTER = 13;
 const char KEY_ESCAPE = 27;
+const char KEY_DELETE = 127;
 
 struct Input
 {
 	float x, y;       // mouse position in layout units
 	bool pressed;     // left button went down / up in this frame
 	bool released;
+	char clicks;      // 2 for the press of a double click, and so on
 	char key;         // the key that went down: a capital letter, a digit, '+', '-' or one of KEY_*; 0: none
+	char ctrl_key;    // the same for a key pressed together with Ctrl: no button has one
+	bool shift;       // Shift was held with the key or the mouse button
 	ulong rests;      // ms; since when the mouse stands still; 0: it was clicked since, or is hidden
 	char[64] text;    // typed characters
 	int text_len;
@@ -43,6 +49,7 @@ struct Window
 	ulong last_motion;   // ms
 	float rest_x, rest_y; // where the mouse stood still last, in window units
 	bool typed;          // a key was pressed: there is a keyboard
+	bool writing;        // text is wanted: keys held down repeat where that makes sense
 	Input input;
 }
 
@@ -158,6 +165,9 @@ fn char key_of(uint scancode, uint keycode) @private
 		case sdl::SCANCODE_BACKSPACE: return KEY_BACKSPACE;
 		case sdl::SCANCODE_TAB: return KEY_TAB;
 		case sdl::SCANCODE_F11: return KEY_F11;
+		case sdl::SCANCODE_HOME: return KEY_HOME;
+		case sdl::SCANCODE_END: return KEY_END;
+		case sdl::SCANCODE_DELETE: return KEY_DELETE;
 		case sdl::SCANCODE_LEFT: return KEY_LEFT;
 		case sdl::SCANCODE_RIGHT: return KEY_RIGHT;
 		case sdl::SCANCODE_UP: return KEY_UP;
@@ -171,6 +181,8 @@ fn char key_of(uint scancode, uint keycode) @private
 	return 0;
 }
 
+fn bool repeats(char key) @private => key == KEY_LEFT || key == KEY_RIGHT || key == KEY_BACKSPACE || key == KEY_DELETE;
+
 <*
  Collects the input for one frame; sleeps until there is any, but at most the given time (ms). Returns whether something
  has to be drawn again. A button or a key going down ends the frame's input, so that two quick clicks are never mistaken
@@ -179,7 +191,7 @@ fn char key_of(uint scancode, uint keycode) @private
 fn bool Window.poll(&self, uint timeout)
 {
 	self.input.pressed = self.input.released = false;
-	self.input.key = 0;
+	self.input.key = self.input.ctrl_key = 0;
 	self.input.text_len = 0;
 	if (timeout && !sdl::wait_event_timeout(null, (int)timeout))
 	{
@@ -213,14 +225,17 @@ fn bool Window.poll(&self, uint timeout)
 				self.input.rests = 0;
 				self.input.pressed = b.down;
 				self.input.released = !b.down;
+				self.input.clicks = b.clicks;
+				self.input.shift = (sdl::get_mod_state() & sdl::KMOD_SHIFT) != 0;
 				return true;
 			case sdl::EVENT_KEY_DOWN:
 				sdl::KeyboardEvent* k = (sdl::KeyboardEvent*)&e;
 				self.typed = true;
-				if (k.mod & (sdl::KMOD_CTRL | sdl::KMOD_ALT | sdl::KMOD_GUI)) break;
+				if (k.mod & (sdl::KMOD_ALT | sdl::KMOD_GUI)) break;
 				char key = key_of(k.scancode, k.key);
-				if (!key || (k.repeat && key != KEY_BACKSPACE)) break;
-				self.input.key = key;
+				if (!key || (k.repeat && !(self.writing && repeats(key)))) break;
+				if (k.mod & sdl::KMOD_CTRL) { self.input.ctrl_key = key; } else { self.input.key = key; }
+				self.input.shift = (k.mod & sdl::KMOD_SHIFT) != 0;
 				self.input.rests = 0;
 				return true;
 			case sdl::EVENT_TEXT_INPUT:
@@ -240,7 +255,22 @@ fn bool Window.poll(&self, uint timeout)
 
 fn void Window.want_text(&self, bool on)
 {
+	self.writing = on;
 	if (on) { sdl::start_text_input(self.handle); } else { sdl::stop_text_input(self.handle); }
+}
+
+fn void set_clipboard(String text) => @pool()
+{
+	sdl::set_clipboard_text(text.zstr_tcopy());
+}
+
+<* In temp memory; empty if there is no text. *>
+fn String clipboard()
+{
+	ZString text = sdl::get_clipboard_text();
+	if (!text) return "";
+	defer sdl::free(text);
+	return text.str_view().tcopy();
 }
 
 fn void Window.swap(&self) => sdl::gl_swap_window(self.handle);

@@ -30,8 +30,6 @@ struct FoulEntry
 	bool out_of_turn; // by the player who is not at the table: a penalty (3.3(k))
 }
 
-const int NAME_BYTES = 64;
-
 struct App
 {
 	Window window;
@@ -50,9 +48,8 @@ struct App
 
 	int side;              // whose player is chosen; -1: none, the name is only for the list of players
 	int renaming;          // the player who gets another name; GUEST: the name is for a new one
-	char[NAME_BYTES] edit;
-	int edit_len;
-	bool shift;
+	TextEdit edit;
+	bool shift;            // the keyboard on the screen shows capitals
 
 	int page;              // of a long list of players
 	Sheet sheet;           // the player whose statistics are shown

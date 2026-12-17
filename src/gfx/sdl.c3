@@ -39,6 +39,9 @@ const uint SCANCODE_ESCAPE = 41;
 const uint SCANCODE_BACKSPACE = 42;
 const uint SCANCODE_TAB = 43;
 const uint SCANCODE_F11 = 68;
+const uint SCANCODE_HOME = 74;
+const uint SCANCODE_DELETE = 76;
+const uint SCANCODE_END = 77;
 const uint SCANCODE_RIGHT = 79;
 const uint SCANCODE_LEFT = 80;
 const uint SCANCODE_DOWN = 81;
@@ -49,6 +52,7 @@ const uint SCANCODE_KP_ENTER = 88;
 const uint SCANCODE_KP_1 = 89;
 const uint SCANCODE_KP_9 = 97;
 
+const ushort KMOD_SHIFT = 0x0003;
 const ushort KMOD_CTRL = 0x00C0;
 const ushort KMOD_ALT = 0x0300;
 const ushort KMOD_GUI = 0x0C00;
@@ -142,6 +146,11 @@ extern fn bool get_display_bounds(uint display, SdlRect* rect) @cname("SDL_GetDi
 extern fn bool set_window_size(SdlWindow* window, CInt w, CInt h) @cname("SDL_SetWindowSize");
 extern fn bool start_text_input(SdlWindow* window) @cname("SDL_StartTextInput");
 extern fn bool stop_text_input(SdlWindow* window) @cname("SDL_StopTextInput");
+
+extern fn ushort get_mod_state() @cname("SDL_GetModState");
+extern fn ZString get_clipboard_text() @cname("SDL_GetClipboardText"); // to be freed with free()
+extern fn bool set_clipboard_text(ZString text) @cname("SDL_SetClipboardText");
+extern fn void free(void* memory) @cname("SDL_free");
 
 extern fn bool poll_event(Event* event) @cname("SDL_PollEvent");
 extern fn bool wait_event_timeout(Event* event, int timeout_ms) @cname("SDL_WaitEventTimeout");
