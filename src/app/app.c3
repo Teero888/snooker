@@ -18,7 +18,7 @@ enum Dialog : char
 	NAME,
 }
 
-<* What is entered in the foul dialog before it is confirmed. *>
+<* What is entered on the foul form before it is confirmed. *>
 struct FoulEntry
 {
 	int points;
@@ -50,11 +50,14 @@ struct App
 	bool shift;
 
 	float[2] shown_score;  // counts up to the real score
-	float[2] at_table;     // how far each panel is lit
+	float[2] lit;          // how far each player's field is green
 	float pot_pop;         // the latest ball of the break growing to its size
-	int shown_pots;
-	DString message;       // what happened last
 	bool save_failed;
+
+	int desk;              // what the desk shows (desk_now())
+	ulong desk_since;      // ms
+	int last_id;           // the latest button that must not count twice
+	ulong last_time;       // ms
 }
 
 fn int run(String[] args)
@@ -97,12 +100,15 @@ fn void? App.init(&self)
 	self.ui.draw.init(self.window.gles)!;
 	self.ui.fonts.init()!;
 	self.known_names.init(mem);
-	self.message.init(mem);
 	match::load_names(&self.known_names);
 	self.match.init();
 	self.lots = -1;
 	self.config = { .reds = 15, .best_of = 5 };
-	self.names = { "Player 1".copy(mem), "Player 2".copy(mem) };
+	self.names = { Text.PLAYER_1.en.copy(mem), Text.PLAYER_2.en.copy(mem) };
+	@pool()
+	{
+		language = language_by_code(match::load_setting("language") ?? "") ?? system_language();
+	};
 	if (catch err = self.match.load())
 	{
 		// No match yet is the normal case at the first start.
@@ -112,8 +118,8 @@ fn void? App.init(&self)
 	{
 		self.screen = GAME;
 		self.take_over_settings();
-		self.message.append("Welcome back");
 	}
+	self.desk = self.desk_now();
 	self.snap();
 }
 
@@ -123,7 +129,6 @@ fn void App.destroy(&self)
 	self.known_names.free();
 	free(self.names[0]);
 	free(self.names[1]);
-	self.message.free();
 	self.match.free();
 	self.ui.fonts.destroy();
 	self.ui.draw.destroy();
@@ -151,45 +156,76 @@ fn void App.loop(&self)
 	}
 }
 
+const ulong DESK_GUARD_MS = 350;
+const ulong TWICE_GUARD_MS = 500;
+
 fn void App.frame(&self, float dt)
 {
 	self.ui.begin(&self.window.input, dt);
-	self.ui.draw.begin(self.window.fb_w, self.window.fb_h);
-	self.ui.draw.background(BG_TOP, BG_BOTTOM);
+	self.ui.draw.begin(self.window.fb_w, self.window.fb_h, PAGE);
+	// What has just appeared under the mouse takes no clicks: they were meant for what was there before.
+	int desk = self.desk_now();
+	ulong now = gfx::now_ms();
+	if (desk != self.desk) self.desk_since = now;
+	self.desk = desk;
+	self.ui.guarded = now - self.desk_since < DESK_GUARD_MS;
 	self.shortcuts();
 	self.animate();
-	self.ui.active = self.dialog == NONE;
-	switch (self.screen)
+	if (self.dialog == NAME)
 	{
-		case SETUP:
-			self.setup_screen();
-		case GAME:
-			switch (self.match.now.phase)
-			{
-				case RACKED:
-					self.rack_screen();
-				case DRAWING_LOTS:
-				case FRAME_OVER:
-				case MATCH_OVER:
-					self.ui.active = false;
-					self.game_screen();
-					self.ui.active = self.dialog == NONE;
-					self.result_dialog();
-				case PLAYING:
-					self.game_screen();
-			}
+		self.name_page();
 	}
-	self.ui.active = true;
-	switch (self.dialog)
+	else if (self.screen == SETUP)
 	{
-		case NONE: break;
-		case MENU: self.menu_dialog();
-		case CONCEDE: self.concede_dialog();
-		case FOUL: self.foul_dialog();
-		case NAME: self.name_dialog();
+		self.setup_strip();
+		self.setup_board();
+		if (self.dialog == MENU) { self.menu_desk(); } else { self.setup_desk(); }
+	}
+	else if (self.match.now.phase == RACKED && self.dialog == NONE)
+	{
+		self.rack_screen();
+	}
+	else
+	{
+		self.strip();
+		self.board();
+		switch (self.dialog)
+		{
+			case MENU: self.menu_desk();
+			case CONCEDE: self.concede_desk();
+			case FOUL: self.foul_desk();
+			default:
+				switch (self.match.now.phase)
+				{
+					case DRAWING_LOTS: self.lots_desk();
+					case FRAME_OVER:
+					case MATCH_OVER: self.result_desk();
+					default: self.play_desk();
+				}
+		}
 	}
 	self.ui.end();
 	self.ui.draw.flush();
+}
+
+<* A number for what the desk shows, to notice when it becomes something else. *>
+fn int App.desk_now(&self) => self.screen.ordinal * 100 + self.dialog.ordinal * 10 + (self.screen == GAME ? self.match.now.phase.ordinal : 0);
+
+<* False for the second click of a double click, where the same button means something new at once. *>
+fn bool App.not_twice(&self, int id)
+{
+	ulong now = gfx::now_ms();
+	bool twice = id == self.last_id && now - self.last_time < TWICE_GUARD_MS;
+	self.last_id = id;
+	self.last_time = now;
+	return !twice;
+}
+
+fn void App.set_language(&self, Language l)
+{
+	language = l;
+	self.ui.animating = true;
+	if (catch err = match::save_setting("language", l.code)) io::eprintfn("The language could not be saved: %s", err);
 }
 
 <* Keys for those who have a keyboard at hand; nothing depends on them. *>
@@ -222,19 +258,23 @@ fn void App.close_dialog(&self)
 // ---------------------------------------------------------------------------------------------
 // The match
 
-fn String App.name(&self, int player) => self.match.names[player];
+fn String App.name(&self, int player) => shown_name(self.match.names[player]);
 
-<* Plays an action, notes what happened and saves. *>
+<* Who has not been given a name is "Player 1" or "Player 2" in whatever language is set. *>
+fn String shown_name(String name)
+{
+	if (name == Text.PLAYER_1.en || name == Text.PLAYER_1.de) return tr(PLAYER_1);
+	if (name == Text.PLAYER_2.en || name == Text.PLAYER_2.de) return tr(PLAYER_2);
+	return name;
+}
+
+fn bool is_default_name(String name) => shown_name(name) == tr(PLAYER_1) || shown_name(name) == tr(PLAYER_2);
+
+<* Plays an action and saves. *>
 fn void App.play(&self, Action a)
 {
 	State* s = &self.match.now;
-	@pool()
-	{
-		String text = self.describe(a);
-		if (catch self.match.play(a)) return;
-		self.message.clear();
-		self.message.append(text);
-	};
+	if (catch self.match.play(a)) return;
 	if (a.kind == POT || a.kind == EXTRA_RED) self.pot_pop = 0;
 	if (s.phase == RACKED) self.snap();
 	self.lots = -1;
@@ -243,10 +283,7 @@ fn void App.play(&self, Action a)
 
 fn void App.undo(&self)
 {
-	Action? a = self.match.undo();
-	if (catch a) return;
-	self.message.clear();
-	self.message.appendf("Taken back: %s", self.describe(a));
+	if (catch self.match.undo()) return;
 	self.lots = -1;
 	self.snap();
 	self.save();
@@ -254,11 +291,7 @@ fn void App.undo(&self)
 
 fn void App.redo(&self)
 {
-	if (self.match.undone.len() == 0) return;
-	String text = self.describe(self.match.undone[^1]);
 	if (catch self.match.redo()) return;
-	self.message.clear();
-	self.message.append(text);
 	self.lots = -1;
 	self.snap();
 	self.save();
@@ -275,40 +308,27 @@ fn void App.save(&self)
 	}
 }
 
-<* Says in a few words what an action does to the present state. In temp memory. *>
-fn String App.describe(&self, Action a)
+<* What undo would take back, in a word or two. In temp memory. *>
+fn String App.undo_text(&self)
 {
 	State* s = &self.match.now;
-	String striker = self.name(s.striker);
-	String other = self.name(s.opponent());
+	if (!self.match.can_undo()) return "";
+	Action a = self.match.log[^1];
 	switch (a.kind)
 	{
-		case START: return string::tformat("%s broke off", striker);
+		case START: return tr(THE_BREAK_OFF);
 		case POT:
-			int points = s.pot_value(a.ball);
-			if (points != a.ball.value()) return string::tformat("Free ball (%s) potted: +%d", a.ball.label.to_lower_tcopy(), points);
-			return string::tformat("%s potted: +%d", a.ball.label, points);
-		case EXTRA_RED: return "Another red in the same stroke: +1";
-		case END_TURN:
-			if (s.break_points > 0) return string::tformat("%s made a break of %d", striker, s.break_points);
-			return string::tformat("%s did not score", striker);
-		case FOUL:
-			String what = string::tformat("Foul by %s: +%d for %s", striker, (int)a.points, other);
-			if (s.only_black()) return what;
-			switch (a.after)
-			{
-				case OPPONENT: return what;
-				case FREE_BALL: return what.tconcat(", free ball");
-				case PLAY_AGAIN: return string::tformat("%s, %s plays again", what, striker);
-				case REPLACED: return what.tconcat(", balls replaced");
-				case AWARD: return what.tconcat(", frame awarded");
-			}
-		case PENALTY: return string::tformat("Penalty against %s: +%d for %s", other, (int)a.points, striker);
-		case CONCEDE: return string::tformat("%s conceded", self.name(a.player));
-		case CLAIM: return string::tformat("%s claimed the frame", striker);
-		case RERACK: return s.respotted ? "Stalemate: black spotted again" : "Stalemate: frame restarted";
-		case DRAW: return string::tformat("%s starts on the black", self.name(a.player));
-		case NEXT: return "Next frame";
+			int points = s.pot_count > 0 ? s.pots[s.pot_count - 1].points : a.ball.value();
+			return say(BALL_AND_POINTS, ball_name(a.ball), points);
+		case EXTRA_RED: return say(BALL_AND_POINTS, ball_name(RED), 1);
+		case END_TURN: return tr(WAS_END_OF_TURN);
+		case FOUL: return say(WAS_FOUL, (int)a.points);
+		case PENALTY: return say(WAS_PENALTY, (int)a.points);
+		case CONCEDE: return tr(WAS_CONCESSION);
+		case CLAIM: return tr(WAS_CLAIM);
+		case RERACK: return tr(WAS_RERACK);
+		case DRAW: return tr(WAS_DRAW);
+		case NEXT: return say(WAS_NEXT, s.frame);
 	}
 }
 
@@ -331,16 +351,22 @@ fn void App.start_match(&self)
 	self.match.start(self.config, self.names[0], self.names[1]);
 	for (int i = 1; i >= 0; i--)
 	{
-		if (!self.is_default_name(self.names[i])) match::remember_name(&self.known_names, self.names[i]);
+		if (!is_default_name(self.names[i])) match::remember_name(&self.known_names, self.names[i]);
 	}
 	if (catch err = match::save_names(&self.known_names)) io::eprintfn("The names could not be saved: %s", err);
 	self.screen = GAME;
-	self.message.clear();
 	self.snap();
 	self.save();
 }
 
-fn bool App.is_default_name(&self, String name) => name == "Player 1" || name == "Player 2";
+<* Back to the setup screen; the present match stays until the new one is started. *>
+fn void App.new_match(&self)
+{
+	self.take_over_settings();
+	self.lots = -1;
+	self.screen = SETUP;
+	self.ui.animating = true;
+}
 
 fn int draw_lots() => random::rand(2);
 
@@ -354,18 +380,17 @@ fn void App.snap(&self)
 	for (int i = 0; i < 2; i++)
 	{
 		self.shown_score[i] = s.score[i];
-		self.at_table[i] = s.striker == i ? 1 : 0;
+		self.lit[i] = self.lit_player() == i ? 1 : 0;
 	}
 	self.pot_pop = 1;
 }
 
 fn void App.animate(&self)
 {
-	State* s = &self.match.now;
 	for (int i = 0; i < 2; i++)
 	{
-		self.ui.approach(&self.shown_score[i], s.score[i], 9);
-		self.ui.approach(&self.at_table[i], s.striker == i && s.phase == PLAYING ? 1.0f : 0.0f, 12);
+		self.ui.ramp(&self.shown_score[i], self.match.now.score[i], 1 / SCORE_PER_SECOND);
+		self.ui.ramp(&self.lit[i], self.lit_player() == i ? 1.0f : 0.0f, 0.18f);
 	}
-	self.ui.approach(&self.pot_pop, 1, 12);
+	self.ui.ramp(&self.pot_pop, 1, 0.12f);
 }

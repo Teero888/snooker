@@ -295,3 +295,33 @@ fn void? save_names(List{String}* names) => @pool()
 	foreach (name : *names) out.appendf("%s\n", name);
 	write_safely("names.txt", out.str_view())!;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Settings: one "key value" per line
+
+<* The value of a setting; BAD_FILE if it was never set. In temp memory. *>
+fn String? load_setting(String key)
+{
+	String data = (String)file::load_temp(string::tformat("%s/settings.txt", data_dir()!))!;
+	foreach (line : data.tsplit("\n", skip_empty: true))
+	{
+		sz space = line.index_of_char(' ') ?? line.len;
+		if (line[:space] == key) return line[space..].trim();
+	}
+	return BAD_FILE~;
+}
+
+fn void? save_setting(String key, String value) => @pool()
+{
+	DString out;
+	out.tinit();
+	if (try old = file::load_temp(string::tformat("%s/settings.txt", data_dir()!)))
+	{
+		foreach (line : ((String)old).tsplit("\n", skip_empty: true))
+		{
+			if (line[:(line.index_of_char(' ') ?? line.len)] != key) out.appendf("%s\n", line);
+		}
+	}
+	out.appendf("%s %s\n", key, value);
+	write_safely("settings.txt", out.str_view())!;
+}

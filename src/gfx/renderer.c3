@@ -1,5 +1,5 @@
 <*
- Batched drawing of rectangles, balls, the table and text with OpenGL 3.3 core (or ES 3.0).
+ Batched drawing of flat rectangles, circles, balls and text with OpenGL 3.3 core (or ES 3.0).
 
  Everything is given in layout units: a 1920 x 1080 page that is scaled to fit the window and centred in it.
 *>
@@ -17,8 +17,6 @@ enum ShapeKind : char
 	ROUNDED,
 	GLYPH,
 	BALL,
-	GLOW,
-	TABLE,
 }
 
 struct Vertex
@@ -128,7 +126,7 @@ fn void Renderer.destroy(&self)
 	free(self.verts);
 }
 
-fn void Renderer.begin(&self, int fb_w, int fb_h)
+fn void Renderer.begin(&self, int fb_w, int fb_h, Color page)
 {
 	self.fb_w = max(fb_w, 1);
 	self.fb_h = max(fb_h, 1);
@@ -139,7 +137,7 @@ fn void Renderer.begin(&self, int fb_w, int fb_h)
 	gl::viewport(0, 0, self.fb_w, self.fb_h);
 	gl::enable(GL_BLEND);
 	gl::blendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-	gl::clearColor(0, 0, 0, 1);
+	gl::clearColor(page.r / 255.0f, page.g / 255.0f, page.b / 255.0f, 1);
 	gl::clear(GL_COLOR_BUFFER_BIT);
 }
 
@@ -158,52 +156,53 @@ fn void Renderer.flush(&self)
 	self.quad_count = 0;
 }
 
-<* One quad: p in pixels, uv for the same corners, a colour for the top and the bottom edge. *>
-fn void Renderer.quad(&self, ShapeKind kind, Rect p, Rect uv, float[4] shape, Color top, Color bottom)
+<* One quad: p in pixels, uv for the same corners. *>
+fn void Renderer.quad(&self, ShapeKind kind, Rect p, Rect uv, float[4] shape, Color c)
 {
 	if (self.quad_count == MAX_QUADS) self.flush();
 	Vertex* v = &self.verts[self.quad_count * 4];
 	self.quad_count++;
 	float k = kind.ordinal;
-	uint t = top.pack();
-	uint b = bottom.pack();
-	v[0] = { p.x, p.y, uv.x, uv.y, t, shape, k };
-	v[1] = { p.right(), p.y, uv.right(), uv.y, t, shape, k };
-	v[2] = { p.right(), p.bottom(), uv.right(), uv.bottom(), b, shape, k };
-	v[3] = { p.x, p.bottom(), uv.x, uv.bottom(), b, shape, k };
+	uint color = c.pack();
+	v[0] = { p.x, p.y, uv.x, uv.y, color, shape, k };
+	v[1] = { p.right(), p.y, uv.right(), uv.y, color, shape, k };
+	v[2] = { p.right(), p.bottom(), uv.right(), uv.bottom(), color, shape, k };
+	v[3] = { p.x, p.bottom(), uv.x, uv.bottom(), color, shape, k };
 }
 
 <* From layout units to pixels. *>
 fn Rect Renderer.px(&self, Rect r) => { self.ox + r.x * self.scale, self.oy + r.y * self.scale, r.w * self.scale, r.h * self.scale };
 
-<* The window's whole area, also beside the page, graded from top to bottom. *>
-fn void Renderer.background(&self, Color top, Color bottom)
+fn void Renderer.rect(&self, Rect r, Color c) => self.quad(SOLID, self.px(r), {}, {}, c);
+
+<* A rectangle from x0 to x1; where that is the edge of the page it goes on to the edge of the window. *>
+fn void Renderer.span(&self, float x0, float x1, float y, float h, Color c)
 {
-	self.quad(SOLID, { 0, 0, self.fb_w, self.fb_h }, {}, {}, top, bottom);
+	Rect p = self.px({ x0, y, x1 - x0, h });
+	float left = x0 <= 0 ? 0 : p.x;
+	float right = x1 >= PAGE_W ? (float)self.fb_w : p.right();
+	self.quad(SOLID, { left, p.y, right - left, p.h }, {}, {}, c);
 }
 
-fn void Renderer.rect(&self, Rect r, Color c) => self.quad(SOLID, self.px(r), {}, {}, c, c);
+<* A rectangle over the full width of the window. *>
+fn void Renderer.band(&self, float y, float h, Color c) => self.span(0, PAGE_W, y, h, c);
 
-<* A shape around the centre of r (the quad is larger by margin pixels to leave room for soft edges). *>
-fn void Renderer.centred(&self, ShapeKind kind, Rect r, float margin, float radius, float extra, Color top, Color bottom)
+<* The part of a rounded rectangle that lies inside another one: for a cell of a block that is round outside only. *>
+fn void Renderer.rounded_part(&self, Rect block, Rect part, float radius, Color c, float line = 0)
 {
-	Rect p = self.px(r);
-	Rect uv = { -p.w * 0.5f - margin, -p.h * 0.5f - margin, p.w + 2 * margin, p.h + 2 * margin };
-	float[4] shape = { p.w * 0.5f, p.h * 0.5f, min(radius * self.scale, min(p.w, p.h) * 0.5f), extra };
-	self.quad(kind, p.grow(margin), uv, shape, top, bottom);
+	Rect b = self.px(block);
+	Rect p = self.px(part);
+	Rect uv = { p.x - b.cx(), p.y - b.cy(), p.w, p.h };
+	float[4] shape = { b.w * 0.5f, b.h * 0.5f, min(radius * self.scale, min(b.w, b.h) * 0.5f), line };
+	self.quad(ROUNDED, p, uv, shape, c);
 }
 
-fn void Renderer.rounded(&self, Rect r, float radius, Color c) => self.centred(ROUNDED, r, 1, radius, 0, c, c);
-fn void Renderer.rounded_graded(&self, Rect r, float radius, Color top, Color bottom) => self.centred(ROUNDED, r, 1, radius, 0, top, bottom);
+fn void Renderer.rounded(&self, Rect r, float radius, Color c) => self.rounded_part(r, r.grow(1 / self.scale), radius, c);
+
+<* A line along the inside of a rounded rectangle. *>
 fn void Renderer.outline(&self, Rect r, float radius, float width, Color c)
 {
-	self.centred(ROUNDED, r, 1, radius, max(width * self.scale, 1.0f), c, c);
-}
-
-<* A soft shadow or glow: fades from full to nothing within blur units around the edge of r. *>
-fn void Renderer.glow(&self, Rect r, float radius, float blur, Color c)
-{
-	self.centred(GLOW, r, blur * self.scale, radius, blur * self.scale, c, c);
+	self.rounded_part(r, r.grow(1 / self.scale), radius, c, max(width * self.scale, 1.0f));
 }
 
 fn void Renderer.circle(&self, float cx, float cy, float radius, Color c)
@@ -211,26 +210,17 @@ fn void Renderer.circle(&self, float cx, float cy, float radius, Color c)
 	self.rounded({ cx - radius, cy - radius, 2 * radius, 2 * radius }, radius, c);
 }
 
+<* A ring of which radius is the outer edge. *>
 fn void Renderer.ring(&self, float cx, float cy, float radius, float width, Color c)
 {
 	self.outline({ cx - radius, cy - radius, 2 * radius, 2 * radius }, radius, width, c);
 }
 
-<* A ball; grey from 0 (as it is) to 1 (switched off). *>
-fn void Renderer.ball(&self, float cx, float cy, float radius, Color c, float grey = 0)
+<* A ball: a disc with a darker crescent along its lower right edge. *>
+fn void Renderer.ball(&self, float cx, float cy, float radius, Color c, Color crescent)
 {
 	float r = radius * self.scale;
 	Rect uv = { -r - 1, -r - 1, 2 * r + 2, 2 * r + 2 };
 	Rect p = { self.ox + cx * self.scale + uv.x, self.oy + cy * self.scale + uv.y, uv.w, uv.h };
-	self.quad(BALL, p, uv, { r, grey, 0, 0 }, c, c);
-}
-
-<* The empty table; r covers it including the rails (TABLE_MM_W x TABLE_MM_H). *>
-const float TABLE_MM_W = 3569 + 2 * 150;
-const float TABLE_MM_H = 1778 + 2 * 150;
-fn void Renderer.table(&self, Rect r)
-{
-	Rect uv = { -TABLE_MM_W * 0.5f, -TABLE_MM_H * 0.5f, TABLE_MM_W, TABLE_MM_H };
-	Color white = { 255, 255, 255, 255 };
-	self.quad(TABLE, self.px(r), uv, { TABLE_MM_W / (r.w * self.scale), 0, 0, 0 }, white, white);
+	self.quad(BALL, p, uv, { r, crescent.r / 255.0f, crescent.g / 255.0f, crescent.b / 255.0f }, c);
 }

@@ -25,7 +25,6 @@ struct Color
 macro Color hex(uint $rgb, int $a = 255) @const => (Color){ (char)($rgb >> 16), (char)(($rgb >> 8) & 0xff), (char)($rgb & 0xff), (char)$a };
 
 fn uint Color.pack(self) => (uint)self.r | (uint)self.g << 8 | (uint)self.b << 16 | (uint)self.a << 24;
-fn Color Color.fade(self, float f) => { self.r, self.g, self.b, (char)math::clamp((float)self.a * f, 0.0f, 255.0f) };
 
 fn Color Color.mix(self, Color o, float t)
 {

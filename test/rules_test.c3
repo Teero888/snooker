@@ -332,6 +332,10 @@ fn void open_match_never_ends() @test
 		s.apply({ .kind = START })!!;
 	}
 	assert(s.frames[0] == 120);
+	s.score = { 12, 34 };
+	s.apply({ .kind = CONCEDE, .player = 0 })!!;
+	assert(s.history_count == rules::MAX_HISTORY, "only the latest frames are kept");
+	assert(s.history[^1].score[1] == 34 && s.history[^1].winner == 1 && s.history[^2].winner == 0);
 }
 
 fn void stalemate() @test

@@ -1,5 +1,5 @@
 module snooker::match_test;
-import snooker::rules, snooker::match, std::collections::list;
+import snooker::rules, snooker::match, std::collections::list, std::os::env, std::io;
 
 fn void started(Match* m)
 {
@@ -165,4 +165,24 @@ fn void random_play() @test => @pool()
 		assert(copy.log.len() == m.log.len() && copy.now.score == m.now.score && copy.now.frames == m.now.frames && copy.now.phase == m.now.phase);
 		copy.free();
 	}
+}
+
+extern fn CInt getpid() @local;
+
+fn void settings_are_kept() @test => @pool()
+{
+	String old = env::tget_var("XDG_DATA_HOME") ?? "";
+	String dir = string::tformat("%s/snooker-test-%d", (String)path::temp_directory(tmem)!!, (int)getpid());
+	env::set_var("XDG_DATA_HOME", dir);
+	defer
+	{
+		(void)path::rmtree(path::tnew(dir)!!);
+		if (old.len) { env::set_var("XDG_DATA_HOME", old); } else { env::clear_var("XDG_DATA_HOME"); }
+	}
+	assert(!@ok(match::load_setting("language")));
+	match::save_setting("language", "de")!!;
+	match::save_setting("other", "with a space")!!;
+	match::save_setting("language", "en")!!;
+	assert(match::load_setting("language")!! == "en");
+	assert(match::load_setting("other")!! == "with a space");
 }

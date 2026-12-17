@@ -136,7 +136,7 @@ struct State
 	int respot_first;   // who started on the re-spotted black
 	int winner;         // of the frame, or of the match when that is over
 	EndReason reason;
-	FrameResult[MAX_HISTORY] history;
+	FrameResult[MAX_HISTORY] history; // the latest frames, the last one at the end
 	int history_count;
 }
 
@@ -422,6 +422,11 @@ fn void State.end_frame(&self, int winner, EndReason reason)
 	self.free_ball = false;
 	self.same_stroke = false;
 	self.frames[winner]++;
-	if (self.history_count < MAX_HISTORY) self.history[self.history_count++] = { self.score, winner };
+	if (self.history_count == MAX_HISTORY)
+	{
+		for (int i = 1; i < MAX_HISTORY; i++) self.history[i - 1] = self.history[i];
+		self.history_count--;
+	}
+	self.history[self.history_count++] = { self.score, winner };
 	if (self.config.best_of > 0 && self.frames[winner] > self.config.best_of / 2) self.phase = MATCH_OVER;
 }
