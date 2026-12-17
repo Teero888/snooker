@@ -10,6 +10,9 @@
  there for people; match_text() works it out again whenever the file is written. Durations leave out pauses of more than
  half an hour (match::PAUSE); the seconds per stroke do not.
 
+ In the balls of a turn "red+red" are two reds in one stroke, "free-green" is the green as a free ball, and "penalty-4"
+ are points for a foul of the player who was not at the table.
+
  A file is written as a whole after every click, so that a power cut leaves either the state before or the one after it.
 *>
 module snooker::store;
