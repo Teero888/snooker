@@ -1,0 +1,23 @@
+{
+  "langrev": "1",
+  "warnings": [ "no-unused" ],
+  "dependency-search-paths": [ "lib" ],
+  "dependencies": [ "opengl" ],
+  "authors": [ "Teero888" ],
+  "version": "0.1.0",
+  "sources": [ "src/**" ],
+  "test-sources": [ "test/**" ],
+  "c-sources": [ "lib/stb/stb_truetype.c" ],
+  "c-include-dirs": [ "lib/stb" ],
+  "linked-libraries": [ "SDL3", "m" ],
+  "build-dir": "build",
+  "output": "build",
+  "targets": {
+    "snooker": {
+      "type": "executable",
+      "opt": "O2"
+    }
+  },
+  "cpu": "generic",
+  "opt": "O0"
+}
